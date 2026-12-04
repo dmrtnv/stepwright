@@ -4255,6 +4255,10 @@ class FailureSignatureTest(unittest.TestCase):
 DNS_FAILURE = urllib.error.URLError(socket.gaierror(-3, 'Temporary failure in name resolution'))
 FETCH_500 = ("git fetch --quiet --prune --no-tags in /clone: fatal: unable to access 'https://github.com/acme/shop/': "
              'The requested URL returned error: 500')
+# git's own lines (git 2.53.0, LC_ALL=C), as templates on the remote URL.
+RESET = "fatal: unable to access '{url}/': Recv failure: Connection reset by peer\n"
+RPC_RESET = 'error: RPC failed; curl 56 Recv failure: Connection reset by peer\n'
+ACCESS_403 = "fatal: unable to access '{url}/': The requested URL returned error: 403\n"
 
 
 def http_error(code, text=b'oops'):
@@ -4889,35 +4893,193 @@ class GitHubDownTest(RunnerCase):
         def clean_clone(repo, environment):
             calls.append(repo)
 
-            if len(calls) % 2 == 0:  # setup's passes, the sync's fails
-                raise adapter.AdapterError(FETCH_500)
+            if len(calls) > 1:  # setup's passes, the sync's fails
+                raise adapter.GitUnavailable(FETCH_500)
 
             return real(repo, environment)
 
         with mock.patch.object(adapter, 'clean_clone', clean_clone):
             for tries in (1, 2, 3):
+                calls.clear()
                 self.main(FEATURE)
                 self.assertRetrying(tries, 'rebase')
+                self.assertEqual(len(calls), 4, 'setup, then the sync tried 3 times')
 
+            calls.clear()
             self.main(FEATURE)
 
         self.assertEqual(self.state()['status'], 'paused')
         self.assertEqual(len(self.claude_calls('thing-01-plan')), 1)
 
-    def second_fetch_fails(self, message):
-        """Setup's fetch passes, the next one (the stage's) answers `message`."""
+    def second_fetch_fails(self, error):
+        """Setup's fetch passes, every later one (the stage's) raises `error`."""
         real = adapter.clean_clone
         calls = []
 
         def clean_clone(repo, environment):
             calls.append(repo)
 
-            if len(calls) == 2:
-                raise adapter.AdapterError(message)
+            if len(calls) >= 2:
+                raise error
 
             return real(repo, environment)
 
         return mock.patch.object(adapter, 'clean_clone', clean_clone)
+
+    COMMANDS = {'fetch': '+refs/heads/*:refs/remotes/origin/*', 'set-head': 'set-head', 'clone': '--no-checkout',
+                'push': 'push'}
+
+    @contextlib.contextmanager
+    def git_fails(self, command, failures=1, stderr=RESET, exception=None, skip=0, landed=False):
+        """Every process runs for real, except the runner's own `command` (fetch, set-head, clone or push of the clone):
+        after `skip` passing calls, the next `failures` ones exit 128 with `stderr` (a template on the origin URL) or
+        raise `exception`; landed=True runs the real push before it fails. self.git_calls counts that command."""
+        real, origin, clone = subprocess.run, str(self.fixture.origin), str(self.fixture.clone)
+        self.git_calls = 0
+
+        def run(argv, *arguments, **options):
+            ours = (argv[:1] == ['git'] and self.COMMANDS[command] in argv
+                    and (command == 'clone' or argv[1:3] == ['-C', clone]) and (command != 'push' or origin in argv))
+
+            if not ours:
+                return real(argv, *arguments, **options)
+
+            self.git_calls += 1
+
+            if not skip < self.git_calls <= skip + failures:
+                return real(argv, *arguments, **options)
+
+            if exception:
+                raise exception
+
+            if landed:
+                real(argv, *arguments, **options)
+
+            return subprocess.CompletedProcess(argv, 128, '', stderr.format(url=origin))
+
+        with mock.patch.object(subprocess, 'run', run):
+            yield
+
+    def retry_lines(self):
+        return [line for line in self.output.splitlines() if line.startswith('git could not reach GitHub')]
+
+    def heals(self, command, failures=1, stderr=RESET):
+        self.happy_path()
+
+        with self.git_fails(command, failures, stderr):
+            self.assertEqual(self.main(FEATURE), 0, self.errors)
+
+        state = self.state()
+        self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
+        self.assertEqual([entry['reason'] for entry in state['history']
+                          if 'retrying' in entry['reason'] or 'GitHub' in entry['reason']], [])
+        self.assertEqual([message for message, _ in self.pings if 'GitHub' in message], [])
+        lines = self.retry_lines()
+        self.assertEqual(len(lines), failures, self.output)
+        self.assertTrue(lines[0].startswith('git could not reach GitHub (attempt 1/3), trying again in 0s: '), lines)
+
+    def test_a_single_git_failure_heals_unrecorded_fetch(self):
+        self.heals('fetch')
+
+    def test_a_single_git_failure_heals_unrecorded_set_head(self):
+        self.heals('set-head')
+
+    def test_a_single_git_failure_heals_unrecorded_clone(self):
+        self.heals('clone')
+        self.assertEqual(self.git_calls, 2)
+
+    def test_two_git_failures_heal_unrecorded_on_the_third_attempt(self):
+        self.heals('clone', failures=2)
+        self.assertEqual(self.git_calls, 3)
+
+    def test_a_single_git_failure_heals_unrecorded_push(self):
+        self.heals('push', stderr=RPC_RESET)
+        self.assertEqual(self.git_calls, 2)
+        self.assertEqual(git(self.fixture.origin, 'rev-parse', BRANCH), self.state()['published_sha'])
+
+    def test_three_git_failures_in_a_stage_retry_in_15_minutes(self):
+        for command, stderr, label in (('fetch', RESET, 'git fetch --quiet --prune --no-tags in '),
+                                       ('push', RPC_RESET, 'git push --quiet --force-with-lease=')):
+            with self.subTest(command=command):
+                self.to_publish()
+                before, pings = self.state(), len(self.pings)
+
+                with self.git_fails(command, failures=99, stderr=stderr, skip=1 if command == 'fetch' else 0):
+                    self.main(FEATURE)
+
+                state = self.assertRetrying(1)
+                self.assertTrue(state['reason'].startswith(f'retrying (1/3) after: asking GitHub failed: {label}'),
+                                state['reason'])
+                self.assertEqual(self.git_calls, 4 if command == 'fetch' else 3, 'run start, then 3 attempts')
+                self.assertEqual(len(self.retry_lines()), 2)
+                self.assertEqual(len(self.pings), pings + 1)
+                message, priority = self.pings[-1]
+                self.assertEqual(priority, 'low')
+                self.assertTrue(message.startswith(f'GitHub unavailable, retrying in 15 min: {label}'), message)
+                self.save(before)
+
+    def test_a_push_that_landed_before_the_reset_publishes(self):
+        self.happy_path()
+
+        with self.git_fails('push', stderr=RPC_RESET, landed=True):
+            self.main(FEATURE)
+
+        state = self.state()
+        self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
+        self.assertEqual(self.git_calls, 2)
+        self.assertEqual(git(self.fixture.origin, 'rev-parse', BRANCH), state['published_sha'])
+
+    def test_a_push_on_a_previous_commit_that_landed_before_the_reset_publishes(self):
+        state = self.published()
+        first = state['published_sha']
+        clone = self.fixture.clone
+        second = git(clone, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', f'{first}^{{tree}}', '-p', first, '-m', 'second')
+
+        with self.git_fails('push', stderr=RPC_RESET, landed=True):
+            core.push_branch(state, {'clone': clone}, second)
+
+        self.assertEqual(self.git_calls, 2)
+        self.assertEqual(git(self.fixture.origin, 'rev-parse', BRANCH), second)
+
+    def test_a_git_command_killed_by_its_timeout_is_unavailable(self):
+        expired = subprocess.TimeoutExpired('git', adapter.GIT_TIMEOUT_SECONDS)
+        self.to_publish()
+        before = self.state()
+
+        for command in ('fetch', 'set-head', 'push'):
+            with self.subTest(command=command):
+                with self.git_fails(command, exception=expired, skip=0 if command == 'push' else 1):
+                    self.main(FEATURE)
+
+                self.assertIn('timed out', self.assertRetrying(1)['reason'])
+                self.assertEqual(self.git_calls, 1 if command == 'push' else 2, 'no attempt after a timeout')
+                self.assertEqual(self.retry_lines(), [])
+                self.save(before)
+
+        shutil.rmtree(self.fixture.clone)
+
+        with self.git_fails('clone', exception=expired):
+            self.assertEqual(self.main(FEATURE), 1)
+
+        self.assertIn('timed out', self.errors)
+        self.assertEqual(self.git_calls, 1)
+        self.assertEqual(self.state(), before, 'at run start it changes nothing on a stage step')
+        self.assertFalse((self.fixture.clone / '.git').exists())
+
+    def test_a_refusal_or_a_bad_object_pauses_after_one_attempt(self):
+        self.to_publish()
+        before = self.state()
+
+        for stderr in (ACCESS_403, 'fatal: bad object 0123456789abcdef0123456789abcdef01234567\n'):
+            with self.subTest(stderr=stderr):
+                with self.git_fails('fetch', stderr=stderr, skip=1):
+                    self.main(FEATURE)
+
+                state = self.state()
+                self.assertEqual(state['status'], 'paused', state['reason'])
+                self.assertEqual(self.git_calls, 2, 'run start, then one attempt')
+                self.assertEqual(self.retry_lines(), [])
+                self.save(before)
 
     def to_publish(self):
         self.happy_path()
@@ -4927,12 +5089,12 @@ class GitHubDownTest(RunnerCase):
     def test_a_failed_fetch_in_publish_retries_and_another_git_error_pauses(self):
         self.to_publish()
 
-        with self.second_fetch_fails(FETCH_500):
+        with self.second_fetch_fails(adapter.GitUnavailable(FETCH_500)):
             self.main(FEATURE)
 
         self.assertRetrying(1)
 
-        with self.second_fetch_fails('git fetch --quiet: fatal: bad object'):
+        with self.second_fetch_fails(adapter.AdapterError('git fetch --quiet: fatal: bad object')):
             self.main(FEATURE)
 
         state = self.state()
@@ -4948,7 +5110,7 @@ class GitHubDownTest(RunnerCase):
 
         self.assertEqual(self.state(), state)
 
-        with mock.patch.object(adapter, 'clean_clone', side_effect=adapter.AdapterError(FETCH_500)):
+        with mock.patch.object(adapter, 'clean_clone', side_effect=adapter.GitUnavailable(FETCH_500)):
             self.assertEqual(self.main(FEATURE), 1)
 
         self.assertWaiting()
@@ -4970,9 +5132,32 @@ class GitHubDownTest(RunnerCase):
     def test_a_push_the_remote_rejects_still_pauses(self):
         self.happy_path()
         self.hook('pre-receive hook timed out')
-        self.main(FEATURE)
+
+        with self.git_fails('push', failures=0):
+            self.main(FEATURE)
+
         self.assertEqual(self.state()['status'], 'paused')
         self.assertEqual(self.notifications[-1], 'paused: push refused')
+        self.assertEqual(self.git_calls, 1)
+
+    def test_a_hook_saying_failed_to_connect_is_a_refusal(self):
+        self.happy_path()
+        self.main(FEATURE, '--until', 'respond')
+        before = self.state()
+
+        for text in ('Failed to connect to github.com port 443', 'Connection reset by peer'):
+            with self.subTest(text=text):
+                self.hook(text)
+
+                with self.git_fails('push', failures=0):
+                    self.main(FEATURE)
+
+                state = self.state()
+                self.assertEqual(state['status'], 'paused', state['reason'])
+                self.assertIn(f'push of {BRANCH} refused', state['reason'])
+                self.assertEqual(self.notifications[-1], 'paused: push refused')
+                self.assertEqual(self.git_calls, 1)
+                self.save(before)
 
     # ------------------------------------------------------------------------------------------ wrong verdicts
 

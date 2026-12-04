@@ -151,10 +151,6 @@ TEST_OR_DOC = re.compile(r'(^|/)(test|tests|e2e|docs)/|\.(test|spec)\.[cm]?[jt]s
 TEST_CASE_LINE = re.compile(r'^[-+]\s*((it|test)(\.\w+)?\(|(async\s+)?def test_)')
 ONLY_LINE = re.compile(r'\b(it|test|describe|suite|context)(\.\w+)*\.only\b')
 ERROR_LINE = re.compile(r'error|fatal|failed|denied|refused', re.IGNORECASE)
-# git could not reach GitHub, or GitHub failed the request (`remote: Internal Server Error` seen live on a push,
-# 2026-10-07). Anchored: a hook's words after `[remote rejected]` are a refusal.
-GIT_UNAVAILABLE = re.compile(r'^remote: Internal Server Error|The requested URL returned error: 5\d\d|'
-                             r'Could not resolve host|Failed to connect|(?:Connection|Operation) timed out', re.MULTILINE)
 SKIP_LINE = re.compile(r'\b(it|test|describe|suite|context)(\.\w+)*\.(skip|todo|fixme)\b|\bx(it|test|describe)\(|'
                        r'\b(unittest|pytest\.mark)\.skip|\bskipTest\(')
 
@@ -2519,16 +2515,28 @@ def unique_ref(clone, name):
     return candidate
 
 
+def git_with_retries(call):
+    """call() (git reaching GitHub), tried again GITHUB_RETRY_SECONDS later when git could not reach GitHub; the last
+    such failure, or one killed by its timeout, is GitHubUnavailable."""
+    attempts = len(GITHUB_RETRY_SECONDS) + 1
+
+    for attempt, wait in enumerate((*GITHUB_RETRY_SECONDS, None), 1):
+        try:
+            return call()
+        except adapter.GitTimedOut as error:
+            raise GitHubUnavailable(str(error)) from None
+        except adapter.GitUnavailable as error:
+            if wait is None:
+                raise GitHubUnavailable(str(error)) from None
+
+            print(f'git could not reach GitHub (attempt {attempt}/{attempts}), trying again in {wait}s: '
+                  f'{error_line(str(error))}', flush=True)
+            time.sleep(wait)
+
+
 def refresh_clone(repo):
     environment = token_environment(installation_token(repo))
-
-    try:
-        adapter.clean_clone(repo, environment)
-    except adapter.AdapterError as error:
-        if GIT_UNAVAILABLE.search(str(error)):
-            raise GitHubUnavailable(str(error)) from None
-
-        raise
+    git_with_retries(lambda: adapter.clean_clone(repo, environment))
 
 
 def sync_with_main(state, context, fixer_key, fixer_prompt):
@@ -2764,15 +2772,14 @@ def require_branch_rules(state, repo, base):
 def push_branch(state, context, sha):
     """Pushes the gate-green commit, and only it, from the host clone to the step's agent/** branch; a branch that
     moved since the last publish (someone pushed to it) stops the run instead of being overwritten."""
-    repo = state['repo']
+    repo, url = state['repo'], push_url(state['repo'])
     lease = f"--force-with-lease=refs/heads/{state['branch']}:{state['published_sha'] or ''}"
-    result = git_result(context['clone'], 'push', '--quiet', lease, push_url(repo),
-                        f"{sha}:refs/heads/{state['branch']}", env=token_environment(installation_token(repo)))
+    environment = token_environment(installation_token(repo))
+    result = git_with_retries(lambda: adapter.git(context['clone'], 'push', '--quiet', lease, url,
+                                                  f"{sha}:refs/heads/{state['branch']}", env=environment, check=False,
+                                                  url=url))
 
     if result.returncode != 0:
-        if GIT_UNAVAILABLE.search(result.stderr):
-            raise GitHubUnavailable(f"push of {state['branch']}: {tail(result.stderr, 10)}")
-
         pause(state, f"push of {state['branch']} refused:\n{tail(result.stderr, 10)}", 'push refused')
 
 
