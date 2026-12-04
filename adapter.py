@@ -246,16 +246,17 @@ SERVER_FAILED = re.compile(r'^remote: Internal Server Error')
 
 
 def unreachable(stderr, url):
-    """Whether git's own stderr says it could not reach `url`, or the server failed the request (C locale)."""
+    """The line of git's own stderr that says it could not reach `url`, or that the server failed the request (C
+    locale); None when there is none."""
     access = re.compile(rf"^fatal: unable to access '{re.escape(url.rstrip('/'))}/?': (.*)$")
 
     for line in (stderr or '').splitlines():
         reason = access.match(line) or RPC_FAILED.match(line)
 
         if (reason and not CLIENT_ERROR.search(reason.group(1))) or SERVER_FAILED.match(line):
-            return True
+            return line
 
-    return False
+    return None
 
 
 def git_label(directory, arguments):
@@ -283,13 +284,16 @@ def git(directory, *arguments, env=None, check=True, url=None):
         raise GitTimedOut(f'{git_label(directory, arguments)}:\ntimed out after {GIT_TIMEOUT_SECONDS}s') from None
 
     if result.returncode != 0 and (check or url):
-        message = f'{git_label(directory, arguments)}:\n{result.stderr.strip()[-500:]}'
+        label = git_label(directory, arguments)
+        stderr = result.stderr.strip()[-500:]
+        reason = url and unreachable(result.stderr, url)
 
-        if url and unreachable(result.stderr, url):
-            raise GitUnavailable(message)
+        if reason:  # last, so error_line names it rather than git's later "fatal: the remote end hung up"
+            others = [line for line in stderr.splitlines() if line != reason]
+            raise GitUnavailable('\n'.join([f'{label}:', *others, reason]))
 
         if check:
-            raise AdapterError(message)
+            raise AdapterError(f'{label}:\n{stderr}')
 
     return result
 

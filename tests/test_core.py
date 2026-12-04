@@ -4257,7 +4257,10 @@ FETCH_500 = ("git fetch --quiet --prune --no-tags in /clone: fatal: unable to ac
              'The requested URL returned error: 500')
 # git's own lines (git 2.53.0, LC_ALL=C), as templates on the remote URL.
 RESET = "fatal: unable to access '{url}/': Recv failure: Connection reset by peer\n"
-RPC_RESET = 'error: RPC failed; curl 56 Recv failure: Connection reset by peer\n'
+# A push's real output: git prints the RPC line, then two lines of its own.
+RPC_RESET = ('error: RPC failed; curl 56 Recv failure: Connection reset by peer\n'
+             'send-pack: unexpected disconnect while reading sideband packet\n'
+             'fatal: the remote end hung up unexpectedly\n')
 ACCESS_403 = "fatal: unable to access '{url}/': The requested URL returned error: 403\n"
 
 

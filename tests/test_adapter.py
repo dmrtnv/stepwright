@@ -26,7 +26,10 @@ VALID = {
 
 # git's own lines (git 2.53.0, LC_ALL=C), as templates on the remote URL.
 RESET = "fatal: unable to access '{url}/': Recv failure: Connection reset by peer\n"
-RPC_RESET = 'error: RPC failed; curl 56 Recv failure: Connection reset by peer\n'
+# A push's real output: git prints the RPC line, then two lines of its own.
+RPC_RESET = ('error: RPC failed; curl 56 Recv failure: Connection reset by peer\n'
+             'send-pack: unexpected disconnect while reading sideband packet\n'
+             'fatal: the remote end hung up unexpectedly\n')
 RPC_503 = 'error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503\n'
 ACCESS_403 = "fatal: unable to access '{url}/': The requested URL returned error: 403\n"
 NOT_FOUND = "fatal: repository '{url}/' not found\n"
@@ -324,6 +327,14 @@ class CleanCloneTest(AdapterCase):
         self.assertTrue(str(raised.exception).splitlines()[-1].startswith('fatal: unable to access'),
                         "git's reason has a line of its own, so a long label cannot cut it")
         self.assertNotIn('fsckObjects', str(raised.exception))
+
+    def test_after_an_rpc_failure_git_s_reason_ends_the_message(self):
+        with self.failing('fetch', RPC_RESET), self.assertRaises(adapter.GitUnavailable) as raised:
+            adapter.clean_clone('a/r', dict(os.environ))
+
+        lines = str(raised.exception).splitlines()
+        self.assertEqual(lines[-1], 'error: RPC failed; curl 56 Recv failure: Connection reset by peer')
+        self.assertIn('fatal: the remote end hung up unexpectedly', lines[1:-1])
 
     def test_a_refused_or_missing_fetch_is_a_plain_error(self):
         for stderr in (ACCESS_403, NOT_FOUND):
