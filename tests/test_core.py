@@ -5040,10 +5040,15 @@ class GitHubDownTest(RunnerCase):
         clone = self.fixture.clone
         second = git(clone, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', f'{first}^{{tree}}', '-p', first, '-m', 'second')
 
-        with self.git_fails('push', stderr=RPC_RESET, landed=True):
+        output = io.StringIO()
+
+        with self.git_fails('push', stderr=RPC_RESET, landed=True), redirect_stdout(output):
             core.push_branch(state, {'clone': clone}, second)
 
         self.assertEqual(self.git_calls, 2)
+        self.assertEqual(output.getvalue().splitlines(),
+                         [f'git could not reach GitHub (attempt 1/3), trying again in {core.GITHUB_RETRY_SECONDS[0]}s: '
+                          'error: RPC failed; curl 56 Recv failure: Connection reset by peer'])
         self.assertEqual(git(self.fixture.origin, 'rev-parse', BRANCH), second)
 
     def test_a_git_command_killed_by_its_timeout_is_unavailable(self):
