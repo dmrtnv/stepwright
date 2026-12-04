@@ -4401,6 +4401,142 @@ DNS_LOG = '\n'.join(f'2026-10-09T00:10:{second:02}.1234567Z {line}' for second, 
 ]))
 
 
+def timestamped(lines):
+    """Job log lines as GitHub serves them, each behind its timestamp."""
+    return '\n'.join(f'2026-11-30T08:41:{second % 60:02}.1234567Z {line}' for second, line in enumerate(lines))
+
+
+APT_NETWORK = ('E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/'
+               'libgbm1_26.2.4-1ubuntu1%7e26.04.1_amd64.deb  502')
+APT_FAILED = f'{APT_NETWORK}  Bad Gateway [IP: 2001:db8::6 3128]'
+PULL_NETWORK = ('unexpected status from HEAD request to '
+                'https://registry-1.docker.io/v2/library/postgres/manifests/17-alpine: 502')
+PULL_FAILED = ('Error: (HTTP code 500) server error - unknown: failed to resolve reference '
+               f'"docker.io/library/postgres:17-alpine": {PULL_NETWORK} Bad Gateway')
+EARLIER_STEP = [
+    "Current runner version: '2.330.0'",
+    '##[group]Run actions/checkout@v4',
+    '##[endgroup]',
+    'Syncing repository: acme/shop',
+    '##[group]Run pnpm install --frozen-lockfile',
+    'pnpm install --frozen-lockfile',
+    'shell: /usr/bin/bash -e {0}',
+    '##[endgroup]',
+    'Lockfile is up to date, resolution step is skipped',
+    'Done in 4.2s',
+]
+TEARDOWN = ['Post job cleanup.', 'Stop and remove container: 1b2c3d_postgres', 'Cleaning up orphan processes']
+# The failed step of an apt fetch through a proxy that answered 502 (2026-11-30), after an earlier step.
+APT_LOG = timestamped(EARLIER_STEP + [
+    '##[group]Run pnpm -F @repo/web exec playwright install --with-deps --only-shell chromium',
+    '##[endgroup]',
+    'Ign:11 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 libgbm1 amd64 26.2.4-1ubuntu1~26.04.1',
+    'Err:11 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 libgbm1 amd64 26.2.4-1ubuntu1~26.04.1',
+    '  502  Bad Gateway [IP: 2001:db8::6 3128]',
+    APT_FAILED,
+    'E: Unable to fetch some archives, maybe run apt update or try with --fix-missing?',
+    'Failed to install browsers',
+    'Error: Installation process exited with code: 100',
+    '##[error]Process completed with exit code 1.',
+] + TEARDOWN)
+# The test step of an image pull from a registry that answered 502 (2026-12-01), about 30 lines above its error marker.
+PULL_LOG = timestamped(EARLIER_STEP + [
+    '##[group]Run pnpm test',
+    'pnpm test',
+    '##[endgroup]',
+    ' RUN  v3.2.4 /home/runner/work/shop/shop/apps/api',
+    PULL_FAILED,
+    '    at /home/runner/work/shop/shop/node_modules/docker-modem/lib/modem.js:383:17',
+    '    at getCause (/home/runner/work/shop/shop/node_modules/docker-modem/lib/modem.js:418:7)',
+    '    at Modem.buildPayload (/home/runner/work/shop/shop/node_modules/docker-modem/lib/modem.js:379:5)',
+    '    at IncomingMessage.<anonymous> (/home/runner/work/shop/shop/node_modules/docker-modem/lib/modem.js:347:16)',
+    '    at IncomingMessage.emit (node:events:531:35)',
+    '    at endReadableNT (node:internal/streams/readable:1698:12)',
+    '    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)',
+    '',
+    '⎯⎯⎯⎯⎯⎯ Failed Suites 3 ⎯⎯⎯⎯⎯⎯⎯',
+    '',
+    ' FAIL  test/orders.test.ts [ test/orders.test.ts ]',
+    ' FAIL  test/catalog.test.ts [ test/catalog.test.ts ]',
+    ' FAIL  test/users.test.ts [ test/users.test.ts ]',
+    'Error: Hook timed out in 60000ms.',
+    ' ❯ test/setup.ts:12:1',
+    '     10| ',
+    '     11| let database',
+    '     12| beforeAll(async () => {',
+    '       | ^',
+    '     13|   database = await new PostgreSqlContainer("postgres:17-alpine").start()',
+    '     14| }, 60_000)',
+    '',
+    '⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯',
+    '',
+    ' Test Files  3 failed (3)',
+    '      Tests  no tests',
+    '   Start at  09:12:03',
+    '   Duration  61.42s (transform 212ms, setup 0ms, collect 1.10s, tests 0ms, environment 0ms, prepare 310ms)',
+    '',
+    '\x1b[31m ELIFECYCLE \x1b[39m Test failed. See more info in the output above.',
+    '##[error]Process completed with exit code 1.',
+] + TEARDOWN)
+# The app under test prints socket words and a 502 of its own: a code failure.
+APP_SOCKET_LINES = ['Error: read ECONNRESET', 'FetchError: request to http://localhost:3000/api/orders failed, reason: '
+                    'socket hang up', 'Error: expected 200, got 502 Bad Gateway']
+APP_SOCKET_LOG = timestamped(EARLIER_STEP + ['##[group]Run pnpm test', '##[endgroup]', *APP_SOCKET_LINES,
+                                             '##[error]Process completed with exit code 1.'] + TEARDOWN)
+
+
+def earlier_step_log(line):
+    """An earlier, passing step prints `line`; the failed step after it is a real test failure."""
+    return timestamped(EARLIER_STEP + [line, '##[group]Run pnpm test', '##[endgroup]',
+                                       'FAIL src/thing.test.ts > thing > works', 'Error: expected 1 to be 2',
+                                       '##[error]Process completed with exit code 1.'] + TEARDOWN)
+
+
+class CiNetworkTest(unittest.TestCase):
+    """Which job log shows a network failure in its failed step: a rerun, not a fix."""
+
+    def network(self, log):
+        match = core.ci_network(core.CI_LINE_NOISE.sub('', log))
+
+        return match and match.group(0)
+
+    def test_a_fetch_with_a_5xx_in_the_failed_step_is_network(self):
+        self.assertEqual(self.network(APT_LOG), APT_NETWORK)
+        self.assertEqual(self.network(PULL_LOG), PULL_NETWORK)
+
+    def test_a_log_without_a_step_header_is_read_whole(self):
+        self.assertEqual(self.network(DNS_LOG), 'getaddrinfo ENOTFOUND ***.***.r2.cloudflarestorage.com')
+        before_any_step = timestamped(['##[group]Initialize containers', PULL_FAILED, '##[endgroup]',
+                                       '##[error]Docker pull failed with exit code 1'])
+        self.assertEqual(self.network(before_any_step), PULL_NETWORK)
+
+    def test_what_is_not_a_network_failure(self):
+        registry = 'unexpected status from HEAD request to https://{}/v2/library/postgres/manifests/17-alpine: 502'
+        logs = {
+            'apt 404': 'E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libgbm1_26.2.4_amd64.deb  '
+                       '404  Not Found [IP: 2001:db8::6 3128]',
+            'registry 429': 'Error response from daemon: unknown: failed to resolve reference '
+                            '"docker.io/library/postgres:17-alpine": unexpected status from HEAD request to '
+                            'https://registry-1.docker.io/v2/library/postgres/manifests/17-alpine: 429 Too Many '
+                            'Requests',
+            'localhost registry': registry.format('localhost:5000'),
+            'loopback registry': registry.format('127.0.0.1:5000'),
+            'IPv6 loopback registry': registry.format('[::1]:5000'),
+            'browser fetch': 'TypeError: Failed to fetch',
+            'app socket words': APP_SOCKET_LOG,
+            'apt in an earlier step': earlier_step_log(APT_FAILED),
+            'DNS in an earlier step': earlier_step_log('    Error: getaddrinfo ENOTFOUND registry.example.com'),
+            'empty': '',
+        }
+        logs.update({f'app line {index}': line for index, line in enumerate(APP_SOCKET_LINES)})
+
+        for name, log in logs.items():
+            with self.subTest(name):
+                self.assertIsNone(self.network(log))
+
+        self.assertIsNone(core.ci_network(None))
+
+
 class CiInfraTest(RunnerCase):
     """Red CI that is not the code's fault (a timeout, a missing or lost runner, a cancel): rerun it, never a fix."""
 
@@ -4614,6 +4750,88 @@ class CiInfraTest(RunnerCase):
         self.assertNotIn('ENOTFOUND', prompt)
         self.assertEqual(self.reruns(), [])
         self.assertEqual(self.state()['ci']['fixes'], 1)
+
+    def fetch_failure(self, log, network, actions='write'):
+        """A failed `test` job whose log is `log`: rerun with Actions write, else a pause; never a fix."""
+        self.github.actions_permission = actions
+        sha = self.published()['published_sha']
+        self.ci(sha, 'success', 'failure')
+        self.github.logs['/repos/acme/shop/actions/jobs/101/logs'] = log
+        self.main(FEATURE)
+        state = self.state()
+
+        if actions == 'write':
+            self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
+            self.assertEqual(state['reason'], f'PR #5 https://example/pull/5: CI test not a code failure (network: '
+                                              f'{network}): rerun 1/2')
+            self.assertEqual(self.reruns(), ['/repos/acme/shop/actions/runs/900/rerun-failed-jobs'])
+            self.assertEqual((state['ci']['fixes'], state['ci']['reruns']), (0, 1))
+        else:
+            self.assertEqual(state['status'], 'paused', state['reason'])
+            self.assertEqual(state['reason'], f'PR #5: CI test ended without a code failure (network: {network}). '
+                                              f'No fix was tried, and auto-rerun is off (the App has Actions: read): '
+                                              f're-run it on GitHub, then `pipeline {FEATURE}`.')
+            self.assertEqual(self.reruns(), [])
+            self.assertEqual((state['ci']['fixes'], state['ci']['reruns']), (0, 0))
+
+        self.assertEqual(len(self.claude_calls('thing-01-respond-1')), 1, 'no fix round')
+
+    def test_a_failed_apt_fetch_with_a_5xx_is_rerun_not_fixed(self):
+        self.fetch_failure(APT_LOG, APT_NETWORK)
+
+    def test_a_failed_image_pull_with_a_5xx_is_rerun_not_fixed(self):
+        self.fetch_failure(PULL_LOG, PULL_NETWORK)
+
+    def test_a_failed_apt_fetch_without_actions_write_pauses_without_a_fix(self):
+        self.fetch_failure(APT_LOG, APT_NETWORK, actions='read')
+
+    def test_a_failed_image_pull_without_actions_write_pauses_without_a_fix(self):
+        self.fetch_failure(PULL_LOG, PULL_NETWORK, actions='read')
+
+    def test_after_two_reruns_a_fetch_failure_goes_to_the_fixer(self):
+        sha = self.fixed()
+        state = self.state()
+        state['ci']['reruns'] = core.CI_RERUNS
+        self.save(state)
+        self.ci(sha, 'success', 'failure')
+        self.github.logs['/repos/acme/shop/actions/jobs/101/logs'] = APT_LOG
+        self.main(FEATURE)
+        self.assertIn('Failed to fetch', self.claude_calls('thing-01-respond-1')[1]['prompt'])
+        self.assertEqual(self.reruns(), [])
+        self.assertEqual(self.state()['ci']['fixes'], 1)
+
+    def test_a_fetch_failure_in_one_check_does_not_hide_a_real_failure_in_another(self):
+        sha = self.fixed()
+        self.ci(sha, 'failure', 'failure')
+        self.github.logs['/repos/acme/shop/actions/jobs/100/logs'] = APT_LOG
+        self.main(FEATURE)
+        prompt = self.claude_calls('thing-01-respond-1')[1]['prompt']
+        self.assertIn(f'for {sha[:12]} (test).', prompt)
+        self.assertIn('expected 1 to be 2', prompt)
+        self.assertNotIn('Failed to fetch', prompt)
+        self.assertEqual(self.reruns(), [])
+        self.assertEqual(self.state()['ci']['fixes'], 1)
+
+    def goes_to_the_fixer(self, log):
+        """A failed `test` job whose log is `log` is fixed, with the failed step's failure in the prompt."""
+        sha = self.fixed()
+        self.ci(sha, 'success', 'failure')
+        self.github.logs['/repos/acme/shop/actions/jobs/101/logs'] = log
+        self.main(FEATURE)
+        self.assertEqual(self.reruns(), [])
+        self.assertEqual(self.state()['ci']['fixes'], 1)
+
+        return self.claude_calls('thing-01-respond-1')[1]['prompt']
+
+    def test_a_dns_failure_in_an_earlier_step_is_not_the_failed_steps(self):
+        prompt = self.goes_to_the_fixer(earlier_step_log('    Error: getaddrinfo ENOTFOUND registry.example.com'))
+        self.assertIn('expected 1 to be 2', prompt)
+
+    def test_a_fetch_failure_in_an_earlier_step_is_not_the_failed_steps(self):
+        self.assertIn('expected 1 to be 2', self.goes_to_the_fixer(earlier_step_log(APT_FAILED)))
+
+    def test_socket_words_the_app_prints_go_to_the_fixer(self):
+        self.assertIn('socket hang up', self.goes_to_the_fixer(APP_SOCKET_LOG))
 
     def test_a_cancelled_job_after_a_blocked_ci_fix_is_rerun_without_a_second_fix(self):
         stuck = {'result': {'status': 'blocked', 'summary': 'the log shows no cause', 'questions': []}}
