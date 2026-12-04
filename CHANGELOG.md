@@ -6,6 +6,25 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (no stage kit or `STAGES` change).
+
+### Changed
+
+- A clone refresh or push that git cannot get through to GitHub (a connection reset, an RPC failure, a 5xx) is
+  tried again at once, 2 s and 8 s apart. If it heals, nothing is recorded and nobody is pinged; the run log gets one
+  line per retry. In a stage, what still fails is `ready`, "retrying (1/3) after: asking GitHub failed: …" with a
+  low ping, instead of `paused` with a high one. At run start, a step that polls its PR counts it toward its 45-minute
+  GitHub clock. The nightly sweep shows it as "skipped, GitHub not answering".
+- A clone, fetch or push killed by its timeout takes the same "GitHub not answering" path, instead of a traceback or
+  "paused: runner error". A first clone killed this way, or interrupted (Ctrl+C, SIGTERM), leaves no partial clone
+  behind, so the next run clones afresh.
+- The push uses the 600-second timeout of every git command that reaches GitHub, instead of 300 seconds.
+- A hook's `remote: Failed to connect to …` line on a push is a refusal ("paused: push refused"), not GitHub being
+  down.
+- A failed fetch's message names `git fetch`, and an unreachable push names `git push`. The retry line, the
+  status line and the ping end with git's own reason ("Connection reset by peer", "timed out after 600s"); the git
+  command is in the step's details.
+
 ## v0.17 - 2026-11-23
 
 **Rerun the gate:** no (only the status text changes).

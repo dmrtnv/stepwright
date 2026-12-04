@@ -49,6 +49,9 @@ Each item is the status or message, then what you do.
 - `ready`, "stopped by the kill switch": `pipeline stop --clear`.
 - `ready`, "retrying (n/3) after: …": nothing: tick retries 15 min later; after the 3rd retry it pauses with the
   cause.
+- A run log line "git could not reach GitHub (attempt n/3), trying again in …": nothing, the run retries by itself.
+  After the 3rd attempt the step takes the "GitHub not answering" path below, or "retrying (n/3) after: asking GitHub
+  failed: …" in a stage.
 - `done`, "GitHub not answering, tick asks again: …" (`pipeline show`); `paused`,
   "GitHub has not answered for 45 min": nothing while `done`; once paused it does not resume by itself: check
   githubstatus.com, then `pipeline <name> --detach`.
