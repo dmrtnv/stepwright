@@ -20,7 +20,9 @@ What changed for you in each release, newest first. Each release says whether to
 - The push uses the 600-second timeout of every git command that reaches GitHub, instead of 300 seconds.
 - A hook's `remote: Failed to connect to …` line on a push is a refusal ("paused: push refused"), not GitHub being
   down.
-- A failed fetch's message names `git fetch`, and an unreachable push names `git push`.
+- A failed fetch's message names `git fetch`, and an unreachable push names `git push`. The retry line, the
+  status line and the ping end with git's own reason ("Connection reset by peer", "timed out after 600s"); the git
+  command is in the step's details.
 
 ## v0.17 - 2026-11-23
 

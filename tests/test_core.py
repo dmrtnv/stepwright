@@ -5008,14 +5008,19 @@ class GitHubDownTest(RunnerCase):
                     self.main(FEATURE)
 
                 state = self.assertRetrying(1)
-                self.assertTrue(state['reason'].startswith(f'retrying (1/3) after: asking GitHub failed: {label}'),
+                self.assertTrue(state['reason'].startswith('retrying (1/3) after: asking GitHub failed: '),
                                 state['reason'])
+                self.assertIn('Connection reset by peer', state['reason'].splitlines()[0])
+                self.assertIn(label, state['reason'])
                 self.assertEqual(self.git_calls, 4 if command == 'fetch' else 3, 'run start, then 3 attempts')
                 self.assertEqual(len(self.retry_lines()), 2)
                 self.assertEqual(len(self.pings), pings + 1)
                 message, priority = self.pings[-1]
                 self.assertEqual(priority, 'low')
-                self.assertTrue(message.startswith(f'GitHub unavailable, retrying in 15 min: {label}'), message)
+                self.assertTrue(message.startswith('GitHub unavailable, retrying in 15 min: '), message)
+                self.assertIn('Connection reset by peer', message)
+                self.assertTrue(all(line.endswith('Connection reset by peer') for line in self.retry_lines()),
+                                self.retry_lines())
                 self.save(before)
 
     def test_a_push_that_landed_before_the_reset_publishes(self):
@@ -5051,7 +5056,7 @@ class GitHubDownTest(RunnerCase):
                 with self.git_fails(command, exception=expired, skip=0 if command == 'push' else 1):
                     self.main(FEATURE)
 
-                self.assertIn('timed out', self.assertRetrying(1)['reason'])
+                self.assertIn('timed out', self.assertRetrying(1)['reason'].splitlines()[0])
                 self.assertEqual(self.git_calls, 1 if command == 'push' else 2, 'no attempt after a timeout')
                 self.assertEqual(self.retry_lines(), [])
                 self.save(before)

@@ -294,7 +294,6 @@ class CleanCloneTest(AdapterCase):
         with self.assertRaisesRegex(adapter.AdapterError, 'no .claude/pipeline.json on'):
             adapter.clean_clone('a/r', dict(os.environ))
 
-
     def failing(self, command, stderr=None, exception=None, before=None):
         """adapter's subprocess.run with real git, except the first call whose argv holds `command`: it fails with
         `stderr` (a template on the origin URL) or raises `exception`. Records every call's argv and env."""
@@ -322,6 +321,8 @@ class CleanCloneTest(AdapterCase):
             adapter.clean_clone('a/r', dict(os.environ))
 
         self.assertIn('git fetch --quiet --prune --no-tags in', str(raised.exception))
+        self.assertTrue(str(raised.exception).splitlines()[-1].startswith('fatal: unable to access'),
+                        "git's reason has a line of its own, so a long label cannot cut it")
         self.assertNotIn('fsckObjects', str(raised.exception))
 
     def test_a_refused_or_missing_fetch_is_a_plain_error(self):
@@ -346,7 +347,7 @@ class CleanCloneTest(AdapterCase):
         expired = subprocess.TimeoutExpired('git', adapter.GIT_TIMEOUT_SECONDS)
         adapter.clean_clone('a/r', dict(os.environ))
 
-        with self.failing('fetch', exception=expired), self.assertRaisesRegex(adapter.GitTimedOut, 'fetch.*timed out'):
+        with self.failing('fetch', exception=expired), self.assertRaisesRegex(adapter.GitTimedOut, 'fetch .*:\ntimed out after'):
             adapter.clean_clone('a/r', dict(os.environ))
 
         with self.failing('rev-parse', exception=expired), self.assertRaises(subprocess.TimeoutExpired):
@@ -365,6 +366,7 @@ class CleanCloneTest(AdapterCase):
         self.assertFalse((path / '.git').exists())
         adapter.clean_clone('a/r', dict(os.environ))
         self.assertEqual(git(path, 'config', 'transfer.fsckObjects'), 'true', 'the next run clones afresh')
+
 
 class ValidateTest(unittest.TestCase):
     def check(self, config, message):

@@ -280,10 +280,10 @@ def git(directory, *arguments, env=None, check=True, url=None):
         if not url:
             raise
 
-        raise GitTimedOut(f'{git_label(directory, arguments)}: timed out after {GIT_TIMEOUT_SECONDS}s') from None
+        raise GitTimedOut(f'{git_label(directory, arguments)}:\ntimed out after {GIT_TIMEOUT_SECONDS}s') from None
 
     if result.returncode != 0 and (check or url):
-        message = f'{git_label(directory, arguments)}: {result.stderr.strip()[-500:]}'
+        message = f'{git_label(directory, arguments)}:\n{result.stderr.strip()[-500:]}'
 
         if url and unreachable(result.stderr, url):
             raise GitUnavailable(message)
