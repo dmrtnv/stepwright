@@ -312,8 +312,8 @@ def clean_clone(repo, environment):
 
             try:
                 git(path.parent, 'clone', '--quiet', '--no-checkout', url, str(path), env=environment, url=url)
-            except GitTimedOut:
-                if (path / '.git').exists():  # a killed clone leaves one without the config below
+            except BaseException:  # a timeout, Ctrl+C or SIGTERM kills git and leaves a .git without the config below
+                if (path / '.git').exists():
                     shutil.rmtree(path / '.git')
 
                 raise

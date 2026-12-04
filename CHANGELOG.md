@@ -16,7 +16,8 @@ What changed for you in each release, newest first. Each release says whether to
   low ping, instead of `paused` with a high one. At run start, a step that polls its PR counts it toward its 45-minute
   GitHub clock. The nightly sweep shows it as "skipped, GitHub not answering".
 - A clone, fetch or push killed by its timeout takes the same "GitHub not answering" path, instead of a traceback or
-  "paused: runner error". A clone killed this way leaves no partial clone behind, so the next run clones afresh.
+  "paused: runner error". A first clone killed this way, or interrupted (Ctrl+C, SIGTERM), leaves no partial clone
+  behind, so the next run clones afresh.
 - The push uses the 600-second timeout of every git command that reaches GitHub, instead of 300 seconds.
 - A hook's `remote: Failed to connect to …` line on a push is a refusal ("paused: push refused"), not GitHub being
   down.

@@ -367,6 +367,17 @@ class CleanCloneTest(AdapterCase):
         adapter.clean_clone('a/r', dict(os.environ))
         self.assertEqual(git(path, 'config', 'transfer.fsckObjects'), 'true', 'the next run clones afresh')
 
+    def test_an_interrupted_clone_leaves_no_partial_clone(self):
+        path = adapter.clone_path('a/r')
+
+        def partial():
+            (path / '.git/objects').mkdir(parents=True)
+
+        with self.failing('clone', exception=KeyboardInterrupt(), before=partial), self.assertRaises(KeyboardInterrupt):
+            adapter.clean_clone('a/r', dict(os.environ))
+
+        self.assertFalse((path / '.git').exists())
+
 
 class ValidateTest(unittest.TestCase):
     def check(self, config, message):
