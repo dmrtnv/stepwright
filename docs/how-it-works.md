@@ -302,8 +302,8 @@ Unknown keys are an error.
     the 1st retry, then `paused`.
   - A clone refresh or push that git could not get through to GitHub (a reset, an RPC failure, a 5xx) is first tried
     3× within the run, 2 s and 8 s apart, one log line per retry (`git_with_retries` in `core.py`, the classifier
-    `unreachable` in `adapter.py`). What still fails, or a git command killed by its timeout, counts as GitHub not
-    answering. A 4xx, a missing repo or a hook's refusal is not retried.
+    `unreachable` in `adapter.py`). What still fails, or a git command that reaches GitHub and is killed by its
+    timeout, counts as GitHub not answering. A 4xx, a missing repo or a hook's refusal is not retried.
   - A failed `sbx policy rm` or a reachable canary pauses at once (the agent phase would not be sealed).
 - **Stages**: `claude -p` inside the VM, Opus 5.5 pinned (plan and review `high`, implement and respond `medium`),
   subagents Sonnet 5.5, fallback Sonnet on overload, `--max-budget-usd` and hours per stage, auto mode, no
