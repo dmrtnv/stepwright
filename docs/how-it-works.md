@@ -17,7 +17,8 @@ each step (one PR, one sandbox pl-<repo>-<name>-NN):
               fits pl`), weekly <80 % and 5-hour <70 % (when Claude reports one) usage (defaults), then its VM's
               reserve claimed until the run ends — else queued
   provision   template built if missing, sandbox cloned from the runner's clean clone, kit copied, branch from
-              origin/<base>, repo setup (an sbx/VM-git/fetch/setup failure retries 3× 15 min apart, then pauses)
+              origin/<base>, repo setup (a fetch that cannot reach GitHub is tried 3× at once; an sbx/VM-git/fetch/
+              setup failure retries 3× 15 min apart, then pauses)
   plan        Claude writes plan.md            → waits if it has questions for you (autonomy auto: takes its
                                                  recommendations, each a ⚑ in the PR)
   implement   Claude codes + commits           → gates (checkFast in the VM, git gates on the host); red → fix ≤2×
@@ -299,6 +300,10 @@ Unknown keys are an error.
   - A failed `sbx create`, VM git config, base fetch (also before a rebase), setup command or `sbx policy allow` is
     an environment failure: `ready` + `not_before` 15 min, retried 3× (queue waits between don't count), pinged on
     the 1st retry, then `paused`.
+  - A clone refresh or push that git could not get through to GitHub (a reset, an RPC failure, a 5xx) is first tried
+    3× within the run, 2 s and 8 s apart, one log line per retry (`git_with_retries` in `core.py`, the classifier
+    `unreachable` in `adapter.py`). What still fails, or a git command killed by its timeout, counts as GitHub not
+    answering. A 4xx, a missing repo or a hook's refusal is not retried.
   - A failed `sbx policy rm` or a reachable canary pauses at once (the agent phase would not be sealed).
 - **Stages**: `claude -p` inside the VM, Opus 5.5 pinned (plan and review `high`, implement and respond `medium`),
   subagents Sonnet 5.5, fallback Sonnet on overload, `--max-budget-usd` and hours per stage, auto mode, no
@@ -382,8 +387,9 @@ Tick then polls each done step's PR:
 - No required check 30 min after a push, or one still queued while no `ci-runner@` unit is active (an optional companion
   self-hosted PR runner; a busy runner never pings) ⇒ one ping; it names `ci-runner status` only when a ci-runner
   unit exists.
-- GitHub not answering (a 5xx, the network, a body that is not JSON) spends no fix or rerun and loses no ping: the
-  step stays `done`, unpinged, and tick asks again every 5 min; 45 min after the first failure it pauses.
+- GitHub not answering (a 5xx, the network, a body that is not JSON, git unable to reach GitHub) spends no fix or
+  rerun and loses no ping: the step stays `done`, unpinged, and tick asks again every 5 min; 45 min after the first
+  failure it pauses.
 
 ## Where things are
 
@@ -493,7 +499,8 @@ Tick then polls each done step's PR:
   through the host's resolver.
 - A stalling upstream shows as `getaddrinfo ENOTFOUND` in CI logs: the runner reruns such a job (`CI_NETWORK`), and
   its GitHub calls retry a failed connect, a broken GET answer or a GET's 5xx twice (`GITHUB_RETRY_SECONDS`), never
-  a POST or PATCH that may have landed; what still fails heals at the step's level
+  a POST or PATCH that may have landed. The clone refresh and the push are tried again the same way when git cannot
+  reach GitHub (a push that landed before the reset repeats as a no-op). What still fails heals at the step's level
   ([Troubleshooting](troubleshooting.md)).
 - If it happens often, give systemd-resolved public fallback resolvers and serve stale answers
   (`StaleRetentionSec`).
