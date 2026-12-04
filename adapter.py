@@ -9,6 +9,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -38,6 +39,15 @@ RESERVED = frozenset()
 
 class AdapterError(Exception):
     pass
+
+
+class GitUnavailable(AdapterError):
+    """git could not reach GitHub, or GitHub failed the request: it heals by itself. A subclass, so a site that does
+    not handle it treats it as any error."""
+
+
+class GitTimedOut(AdapterError):
+    """A git command that reaches GitHub was killed by its timeout."""
 
 
 # ---------------------------------------------------------------------------------------------- config
@@ -228,12 +238,58 @@ def remote_url(repo):
     return f'https://github.com/{repo}.git'
 
 
-def git(directory, *arguments, env=None, check=True):
-    result = subprocess.run(['git', '-C', str(directory), *arguments], capture_output=True, text=True,
-                            stdin=subprocess.DEVNULL, env=env, timeout=GIT_TIMEOUT_SECONDS)
+# A 4xx is GitHub's answer (a refusal), any other reason on these lines is the way there failed.
+CLIENT_ERROR = re.compile(r'\b(?:HTTP|returned error:|response) 4\d\d\b')
+RPC_FAILED = re.compile(r'^error: RPC failed; (.*)$')
+# GitHub failing the request on a push (seen live, 2026-10-07). Anchored: a hook's own `remote:` lines are a refusal.
+SERVER_FAILED = re.compile(r'^remote: Internal Server Error')
 
-    if check and result.returncode != 0:
-        raise AdapterError(f'git {" ".join(arguments[:4])} in {directory}: {result.stderr.strip()[-500:]}')
+
+def unreachable(stderr, url):
+    """Whether git's own stderr says it could not reach `url`, or the server failed the request (C locale)."""
+    access = re.compile(rf"^fatal: unable to access '{re.escape(url.rstrip('/'))}/?': (.*)$")
+
+    for line in (stderr or '').splitlines():
+        reason = access.match(line) or RPC_FAILED.match(line)
+
+        if (reason and not CLIENT_ERROR.search(reason.group(1))) or SERVER_FAILED.match(line):
+            return True
+
+    return False
+
+
+def git_label(directory, arguments):
+    words = list(arguments)
+
+    while words[:1] == ['-c'] and len(words) > 1:
+        words = words[2:]
+
+    return f'git {" ".join(words[:4])} in {directory}'
+
+
+def git(directory, *arguments, env=None, check=True, url=None):
+    """`url`: this command reaches that remote. It then runs in the C locale (its errors are read), git failing to
+    reach it raises GitUnavailable even with check=False, and its timeout raises GitTimedOut."""
+    if url:
+        env = dict(env or os.environ, LC_ALL='C')
+
+    try:
+        result = subprocess.run(['git', '-C', str(directory), *arguments], capture_output=True, text=True,
+                                errors='replace', stdin=subprocess.DEVNULL, env=env, timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        if not url:
+            raise
+
+        raise GitTimedOut(f'{git_label(directory, arguments)}: timed out after {GIT_TIMEOUT_SECONDS}s') from None
+
+    if result.returncode != 0 and (check or url):
+        message = f'{git_label(directory, arguments)}: {result.stderr.strip()[-500:]}'
+
+        if url and unreachable(result.stderr, url):
+            raise GitUnavailable(message)
+
+        if check:
+            raise AdapterError(message)
 
     return result
 
@@ -248,23 +304,26 @@ def clean_clone(repo, environment):
     runner fetches out of them. It mirrors GitHub's branches and tags. Its local base branch follows origin, so a
     sandbox's `git fetch origin` sees the new base. Returns the path."""
     path = clone_path(repo)
+    url = remote_url(repo)
 
     with exclusive(f'fetch-{short(repo)}'):
         if not (path / '.git').is_dir():
             path.parent.mkdir(parents=True, exist_ok=True)
-            result = subprocess.run(['git', 'clone', '--quiet', '--no-checkout', remote_url(repo), str(path)],
-                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, env=environment,
-                                    timeout=GIT_TIMEOUT_SECONDS)
 
-            if result.returncode != 0:
-                raise AdapterError(f'git clone {repo}: {result.stderr.strip()[-500:]}')
+            try:
+                git(path.parent, 'clone', '--quiet', '--no-checkout', url, str(path), env=environment, url=url)
+            except GitTimedOut:
+                if (path / '.git').exists():  # a killed clone leaves one without the config below
+                    shutil.rmtree(path / '.git')
+
+                raise
 
             for key, value in (('transfer.fsckObjects', 'true'), ('fetch.fsckObjects', 'true'), ('gc.auto', '0')):
                 git(path, 'config', key, value)
 
         git(path, *SAFE_FETCH, 'fetch', '--quiet', '--prune', '--no-tags', 'origin',
-            '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*', env=environment)
-        git(path, 'remote', 'set-head', 'origin', '--auto', env=environment)
+            '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*', env=environment, url=url)
+        git(path, 'remote', 'set-head', 'origin', '--auto', env=environment, url=url)
         base = repo_config(repo)['base']
         tip = git(path, 'rev-parse', '--verify', f'refs/remotes/origin/{base}').stdout.strip()
         git(path, 'update-ref', f'refs/heads/{base}', tip)

@@ -24,6 +24,14 @@ VALID = {
 }
 
 
+# git's own lines (git 2.53.0, LC_ALL=C), as templates on the remote URL.
+RESET = "fatal: unable to access '{url}/': Recv failure: Connection reset by peer\n"
+RPC_RESET = 'error: RPC failed; curl 56 Recv failure: Connection reset by peer\n'
+RPC_503 = 'error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503\n'
+ACCESS_403 = "fatal: unable to access '{url}/': The requested URL returned error: 403\n"
+NOT_FOUND = "fatal: repository '{url}/' not found\n"
+
+
 def git(directory, *arguments):
     return subprocess.run(['git', '-C', str(directory), *arguments], capture_output=True, text=True,
                           check=True).stdout.strip()
@@ -174,6 +182,41 @@ class FeatureLookupTest(AdapterCase):
         self.assertEqual(adapter.all_features(), [('a/one', 'csv'), ('a/one', 'pdf')])
 
 
+class UnreachableTest(unittest.TestCase):
+    URL = 'https://github.com/acme/shop.git'
+
+    def access(self, reason, url=URL):
+        return f"fatal: unable to access '{url}/': {reason}\n"
+
+    def test_git_failing_to_reach_github_is_transport(self):
+        for stderr in (RESET.format(url=self.URL), self.access('The requested URL returned error: 503'),
+                       self.access('Failed to connect to github.com port 443 after 0 ms: Could not connect to server'),
+                       RPC_RESET, RPC_503, 'To github.com\nremote: Internal Server Error\n',
+                       self.access('Could not resolve host: github.com'),
+                       self.access('Connection timed out after 10001 milliseconds'),
+                       'error: RPC failed; curl 28 Operation timed out after 300000 milliseconds\n',
+                       self.access('SSL connect error'), self.access('CONNECT tunnel failed, response 502'),
+                       'warning: something first\n' + RESET.format(url=self.URL)):
+            with self.subTest(stderr=stderr):
+                self.assertTrue(adapter.unreachable(stderr, self.URL))
+
+        self.assertTrue(adapter.unreachable(RESET.format(url=self.URL), self.URL + '/'))
+
+    def test_a_refusal_or_another_failure_is_not_transport(self):
+        for stderr in (ACCESS_403.format(url=self.URL), 'error: RPC failed; HTTP 403 curl 22 The requested URL returned '
+                       'error: 403\n', NOT_FOUND.format(url=self.URL),
+                       "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+                       'fatal: bad object 0123456789abcdef0123456789abcdef01234567\n',
+                       self.access('CONNECT tunnel failed, response 407'),
+                       "fatal: unable to access '/home/someone/.gitconfig': Permission denied\n",
+                       RESET.format(url='https://github.com/acme/other.git'),
+                       'remote: Failed to connect to github.com port 443\n', 'remote: Connection reset by peer\n',
+                       'remote: pre-receive hook timed out\n', '  ' + RESET.format(url=self.URL),
+                       'remote: ' + RESET.format(url=self.URL), ''):
+            with self.subTest(stderr=stderr):
+                self.assertFalse(adapter.unreachable(stderr, self.URL))
+
+
 class CleanCloneTest(AdapterCase):
     def setUp(self):
         super().setUp()
@@ -251,6 +294,77 @@ class CleanCloneTest(AdapterCase):
         with self.assertRaisesRegex(adapter.AdapterError, 'no .claude/pipeline.json on'):
             adapter.clean_clone('a/r', dict(os.environ))
 
+
+    def failing(self, command, stderr=None, exception=None, before=None):
+        """adapter's subprocess.run with real git, except the first call whose argv holds `command`: it fails with
+        `stderr` (a template on the origin URL) or raises `exception`. Records every call's argv and env."""
+        real = subprocess.run
+        self.calls = []
+
+        def run(argv, *arguments, **options):
+            self.calls.append((argv, options.get('env')))
+
+            if command in argv and not any(command in earlier for earlier, _ in self.calls[:-1]):
+                if before:
+                    before()
+
+                if exception:
+                    raise exception
+
+                return subprocess.CompletedProcess(argv, 128, '', stderr.format(url=str(self.origin)))
+
+            return real(argv, *arguments, **options)
+
+        return mock.patch.object(adapter.subprocess, 'run', run)
+
+    def test_a_fetch_that_cannot_reach_github_is_unavailable_and_named_fetch(self):
+        with self.failing('fetch', RESET), self.assertRaises(adapter.GitUnavailable) as raised:
+            adapter.clean_clone('a/r', dict(os.environ))
+
+        self.assertIn('git fetch --quiet --prune --no-tags in', str(raised.exception))
+        self.assertNotIn('fsckObjects', str(raised.exception))
+
+    def test_a_refused_or_missing_fetch_is_a_plain_error(self):
+        for stderr in (ACCESS_403, NOT_FOUND):
+            with self.subTest(stderr=stderr):
+                with self.failing('fetch', stderr), self.assertRaises(adapter.AdapterError) as raised:
+                    adapter.clean_clone('a/r', dict(os.environ))
+
+                self.assertNotIsInstance(raised.exception, adapter.GitUnavailable)
+
+    def test_commands_that_reach_github_run_in_the_c_locale(self):
+        with mock.patch.dict(os.environ, {'LC_ALL': 'de_DE.UTF-8'}), self.failing('never'):
+            adapter.clean_clone('a/r', dict(os.environ))
+
+        network = {word: env['LC_ALL'] for argv, env in self.calls for word in ('clone', 'fetch', 'set-head')
+                   if word in argv}
+        self.assertEqual(network, {'clone': 'C', 'fetch': 'C', 'set-head': 'C'})
+        local = [env and env.get('LC_ALL') for argv, env in self.calls if 'rev-parse' in argv]
+        self.assertEqual(local, [None], 'a local command keeps its environment')
+
+    def test_a_timeout_reaching_github_is_its_own_verdict_and_a_local_one_stays(self):
+        expired = subprocess.TimeoutExpired('git', adapter.GIT_TIMEOUT_SECONDS)
+        adapter.clean_clone('a/r', dict(os.environ))
+
+        with self.failing('fetch', exception=expired), self.assertRaisesRegex(adapter.GitTimedOut, 'fetch.*timed out'):
+            adapter.clean_clone('a/r', dict(os.environ))
+
+        with self.failing('rev-parse', exception=expired), self.assertRaises(subprocess.TimeoutExpired):
+            adapter.clean_clone('a/r', dict(os.environ))
+
+    def test_a_clone_killed_by_its_timeout_leaves_no_partial_clone(self):
+        path = adapter.clone_path('a/r')
+        expired = subprocess.TimeoutExpired('git', adapter.GIT_TIMEOUT_SECONDS)
+
+        def partial():
+            (path / '.git/objects').mkdir(parents=True)
+
+        with self.failing('clone', exception=expired, before=partial), self.assertRaises(adapter.GitTimedOut):
+            adapter.clean_clone('a/r', dict(os.environ))
+
+        self.assertFalse((path / '.git').exists())
+        adapter.clean_clone('a/r', dict(os.environ))
+        self.assertEqual(git(path, 'config', 'transfer.fsckObjects'), 'true', 'the next run clones afresh')
 
 class ValidateTest(unittest.TestCase):
     def check(self, config, message):
