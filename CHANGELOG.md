@@ -24,6 +24,12 @@ What changed for you in each release, newest first. Each release says whether to
 - A failed fetch's message names `git fetch`, and an unreachable push names `git push`. The retry line, the
   status line and the ping end with git's own reason ("Connection reset by peer", "timed out after 600s"); the git
   command is in the step's details.
+- A CI job whose failed step shows apt's `E: Failed to fetch <url>  5xx` or an image pull's `unexpected status from
+  … request to <url>: 5xx` is rerun like a failed DNS lookup ("CI … not a code failure (network: …): rerun n/2"),
+  at most twice per commit, then fixed. A 4xx and a registry on the job's own localhost stay code failures.
+- The network words (DNS and fetch failures) count only in the failed step's own output, from its `##[group]Run`
+  line; a log without that line is read whole. A DNS word printed by an earlier step no longer turns a real failure
+  in a later step into a rerun: the fixer gets it.
 
 ## v0.17 - 2026-11-23
 

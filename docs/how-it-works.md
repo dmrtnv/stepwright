@@ -27,9 +27,10 @@ each step (one PR, one sandbox pl-<repo>-<name>-NN):
   respond     Claude fixes findings, writes pr.md (source changed → one scoped review round more)
   publish     runner pushes the gate-green commit, opens a draft PR, posts the evidence comment
   CI          red on a moved base → rebase + push first; a step failed → the fixer session gets its log (2×, then
-              ≤5× while the failure moves); no step failed (timeout, runner, cancel) or its log shows a failed DNS
-              lookup → GitHub reruns the failed jobs (≤2×; only with Actions write, else pause for your re-run), no
-              fix; Actions billing → pause; green → ready for review + your review requested
+              ≤5× while the failure moves); no step failed (timeout, runner, cancel) or the failed step shows a
+              network failure (a failed DNS lookup, or apt or an image pull getting a 5xx) → GitHub reruns the failed
+              jobs (≤2×; only with Actions write, else pause for your re-run), no fix; Actions billing → pause;
+              green → ready for review + your review requested
 you: review; comments → `pipeline respond <name>`; merge → next step starts (tick)
 ```
 
@@ -376,9 +377,11 @@ Tick then polls each done step's PR:
     around it is not a move, and a log without a frame, as from tsc or lint, never moves);
   - the run (or a rerun of it) still runs, or a newer run of its workflow runs on the commit ⇒ wait;
   - it ended without a failed step (timeout, runner not acquired or lost, a cancel; also a failed step whose log is
-    gone, or whose log shows a failed DNS lookup: `CI_NETWORK`, that check only) ⇒ GitHub reruns the run's failed
-    jobs (App with Actions write; with read it pauses for your re-run on GitHub), ≤2 per published commit (status,
-    show and the PR comment count them), no fix, then pause (a DNS failure goes to the fixer instead);
+    gone, or whose own output shows a network failure: a failed DNS lookup, or apt or an image pull getting a 5xx
+    from a proxy or registry; `CI_NETWORK`, read from the failed step's `##[group]Run` line, or the whole log when it
+    has none; that check only) ⇒ GitHub reruns the run's failed jobs (App with Actions write; with read it pauses for
+    your re-run on GitHub), ≤2 per published commit (status, show and the PR comment count them), no fix, then pause
+    (a network failure goes to the fixer instead);
   - Actions billing ⇒ pause at once (code goes before waiting, waiting before a rerun; a check outside Actions is
     code).
 - A re-run after the fixer reported `blocked` asks CI again first (rerun the job on GitHub, then re-run).
@@ -497,11 +500,11 @@ Tick then polls each done step's PR:
 
 - Every lookup on the box, sbx VMs' and a self-hosted CI runner's included (sbx is Go and asks `127.0.0.53`), goes
   through the host's resolver.
-- A stalling upstream shows as `getaddrinfo ENOTFOUND` in CI logs: the runner reruns such a job (`CI_NETWORK`), and
-  its GitHub calls retry a failed connect, a broken GET answer or a GET's 5xx twice (`GITHUB_RETRY_SECONDS`), never
-  a POST or PATCH that may have landed. The clone refresh and the push are tried again the same way when git cannot
-  reach GitHub (a push that landed before the reset repeats as a no-op). What still fails heals at the step's level
-  ([Troubleshooting](troubleshooting.md)).
+- A stalling upstream shows as `getaddrinfo ENOTFOUND` in CI logs: the runner reruns such a job when the failed step
+  shows it (`CI_NETWORK`), and its GitHub calls retry a failed connect, a broken GET answer or a GET's 5xx twice
+  (`GITHUB_RETRY_SECONDS`), never a POST or PATCH that may have landed. The clone refresh and the push are tried again
+  the same way when git cannot reach GitHub (a push that landed before the reset repeats as a no-op). What still fails
+  heals at the step's level ([Troubleshooting](troubleshooting.md)).
 - If it happens often, give systemd-resolved public fallback resolvers and serve stale answers
   (`StaleRetentionSec`).
 
