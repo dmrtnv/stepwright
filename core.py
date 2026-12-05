@@ -7722,6 +7722,9 @@ def command_update(argv):
 def expect_refusal(label, call):
     try:
         call()
+    except GitHubUnavailable as error:
+        print(f'FAIL  {label}: GitHub did not answer ({str(error)[:120]}); run prove-gate again')
+        return False
     except PipelineError as error:
         print(f'PASS  {label}: refused ({str(error)[:120]})')
         return True

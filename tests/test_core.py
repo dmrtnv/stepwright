@@ -7245,6 +7245,80 @@ class AutonomyTest(RunnerCase):
         self.assertEqual(self.state()['status'], 'paused')
 
 
+class ProveGateTest(unittest.TestCase):
+    """prove-gate: GitHub refusing is a PASS; GitHub not answering is not."""
+
+    def test_a_refusal_passes_and_no_answer_fails(self):
+        def refused():
+            raise core.PipelineError('GitHub PUT /x: 403 nope')
+
+        def down():
+            raise core.GitHubUnavailable('GitHub PUT /x: 502 oops')
+
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertTrue(core.expect_refusal('merging', refused))
+            self.assertFalse(core.expect_refusal('merging', down))
+            self.assertFalse(core.expect_refusal('merging', lambda: {}))
+
+        passed, unanswered, allowed = output.getvalue().splitlines()
+        self.assertEqual(passed, 'PASS  merging: refused (GitHub PUT /x: 403 nope)')
+        self.assertEqual(unanswered, 'FAIL  merging: GitHub did not answer (GitHub PUT /x: 502 oops); run prove-gate again')
+        self.assertEqual(allowed, 'FAIL  merging: allowed')
+
+    def prove(self, merge):
+        """command_prove_gate with a recording github_api whose merge PUT does `merge`; (exit code, output)."""
+        def api(method, path, token, body=None, repeatable=False):
+            if path.endswith('/merge'):
+                return merge()
+
+            if method == 'GET':
+                return {'object': {'sha': 'abc'}}
+
+            if path.endswith('/pulls'):
+                return {'number': 7, 'node_id': 'PR_7'}
+
+            if path.endswith('/comments'):
+                return {'id': 3}
+
+            if path.endswith('/requested_reviewers'):
+                return {'number': 7}
+
+            if path.endswith('/git/refs') and body['ref'].startswith('refs/heads/prove-'):
+                raise core.PipelineError('GitHub POST: 403 not an agent branch')
+
+            if '/contents/.github/' in path:
+                raise core.PipelineError('GitHub PUT: 403 workflows are refused')
+
+            return {}
+
+        rules = [{'type': 'pull_request', 'parameters': {'require_code_owner_review': True}}, {'type': 'update'}]
+
+        with mock.patch.multiple(core, refresh_clone=lambda repo: None, branch_rules=lambda repo, branch: rules,
+                                 installation_token=lambda repo: 'ghs_test', github_api=api,
+                                 app_settings=lambda: {'reviewer': 'someone'}), \
+                mock.patch.object(adapter, 'repo_config', lambda repo: {'base': 'main', 'github': {'protected': ['main']}}), \
+                redirect_stdout(io.StringIO()) as output:
+            return core.command_prove_gate('acme/shop'), output.getvalue()
+
+    def test_a_merge_probe_without_an_answer_fails_the_command(self):
+        def down():
+            raise core.GitHubUnavailable('GitHub PUT /merge: 502 oops')
+
+        code, output = self.prove(down)
+        self.assertEqual(code, 1, output)
+        self.assertIn('FAIL  merging the PR without your approval: GitHub did not answer', output)
+        self.assertNotIn('PASS  merging', output)
+        self.assertIn('PASS  closed PR #7 and deleted agent/prove-', output)
+
+    def test_a_merge_probe_the_gate_refuses_passes_the_command(self):
+        def refused():
+            raise core.PipelineError('GitHub PUT /merge: 403 needs review')
+
+        code, output = self.prove(refused)
+        self.assertEqual(code, 0, output)
+        self.assertIn('PASS  merging the PR without your approval: refused', output)
+
+
 class ExtrasTest(RunnerCase):
     """`start --after`, `answer` and `log`."""
 
