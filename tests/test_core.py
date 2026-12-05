@@ -7387,7 +7387,9 @@ class ExtrasTest(RunnerCase):
             with self.subTest(topic=topic):
                 write(core.NTFY_TOPIC, f'{topic}\n')
 
-                with mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)),                         mock.patch.object(socket, 'create_connection', connect),                         redirect_stdout(io.StringIO()) as output:
+                with mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)), \
+                        mock.patch.object(socket, 'create_connection', connect), \
+                        redirect_stdout(io.StringIO()) as output:
                     core.ping('title', 'message')
 
                 self.assertEqual(output.getvalue().count('ntfy failed'), 1, output.getvalue())
