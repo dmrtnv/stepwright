@@ -4758,42 +4758,45 @@ class CiInfraTest(RunnerCase):
         self.assertEqual(self.reruns(), [])
         self.assertEqual(self.state()['ci']['fixes'], 1)
 
-    def fetch_failure(self, log, network, actions='write'):
-        """A failed `test` job whose log is `log`: rerun with Actions write, else a pause; never a fix."""
+    def fetch_failure(self, log, actions):
+        """The state after a failed `test` job whose log is `log`, with the App's Actions permission `actions`."""
         self.github.actions_permission = actions
         sha = self.published()['published_sha']
         self.ci(sha, 'success', 'failure')
         self.github.logs['/repos/acme/shop/actions/jobs/101/logs'] = log
         self.main(FEATURE)
-        state = self.state()
-
-        if actions == 'write':
-            self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
-            self.assertEqual(state['reason'], f'PR #5 https://example/pull/5: CI test not a code failure (network: '
-                                              f'{network}): rerun 1/2')
-            self.assertEqual(self.reruns(), ['/repos/acme/shop/actions/runs/900/rerun-failed-jobs'])
-            self.assertEqual((state['ci']['fixes'], state['ci']['reruns']), (0, 1))
-        else:
-            self.assertEqual(state['status'], 'paused', state['reason'])
-            self.assertEqual(state['reason'], f'PR #5: CI test ended without a code failure (network: {network}). '
-                                              f'No fix was tried, and auto-rerun is off (the App has Actions: read): '
-                                              f're-run it on GitHub, then `pipeline {FEATURE}`.')
-            self.assertEqual(self.reruns(), [])
-            self.assertEqual((state['ci']['fixes'], state['ci']['reruns']), (0, 0))
-
         self.assertEqual(len(self.claude_calls('thing-01-respond-1')), 1, 'no fix round')
 
+        return self.state()
+
+    def rerun_without_a_fix(self, log, network):
+        state = self.fetch_failure(log, 'write')
+        self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
+        self.assertEqual(state['reason'], f'PR #5 https://example/pull/5: CI test not a code failure (network: '
+                                          f'{network}): rerun 1/2')
+        self.assertEqual(self.reruns(), ['/repos/acme/shop/actions/runs/900/rerun-failed-jobs'])
+        self.assertEqual((state['ci']['fixes'], state['ci']['reruns']), (0, 1))
+
+    def pauses_without_a_fix(self, log, network):
+        state = self.fetch_failure(log, 'read')
+        self.assertEqual(state['status'], 'paused', state['reason'])
+        self.assertEqual(state['reason'], f'PR #5: CI test ended without a code failure (network: {network}). '
+                                          f'No fix was tried, and auto-rerun is off (the App has Actions: read): '
+                                          f're-run it on GitHub, then `pipeline {FEATURE}`.')
+        self.assertEqual(self.reruns(), [])
+        self.assertEqual((state['ci']['fixes'], state['ci']['reruns']), (0, 0))
+
     def test_a_failed_apt_fetch_with_a_5xx_is_rerun_not_fixed(self):
-        self.fetch_failure(APT_LOG, APT_NETWORK)
+        self.rerun_without_a_fix(APT_LOG, APT_NETWORK)
 
     def test_a_failed_image_pull_with_a_5xx_is_rerun_not_fixed(self):
-        self.fetch_failure(PULL_LOG, PULL_NETWORK)
+        self.rerun_without_a_fix(PULL_LOG, PULL_NETWORK)
 
     def test_a_failed_apt_fetch_without_actions_write_pauses_without_a_fix(self):
-        self.fetch_failure(APT_LOG, APT_NETWORK, actions='read')
+        self.pauses_without_a_fix(APT_LOG, APT_NETWORK)
 
     def test_a_failed_image_pull_without_actions_write_pauses_without_a_fix(self):
-        self.fetch_failure(PULL_LOG, PULL_NETWORK, actions='read')
+        self.pauses_without_a_fix(PULL_LOG, PULL_NETWORK)
 
     def test_after_two_reruns_a_fetch_failure_goes_to_the_fixer(self):
         sha = self.fixed()
