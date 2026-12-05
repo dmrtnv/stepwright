@@ -285,7 +285,7 @@ jq -r '.ci.requiredChecks[]' "$CHECKOUT/.claude/pipeline.json" | xargs -d '\n' ~
 ```
 
 **Check:** `pipeline prove-app --repo "$REPO"` and `pipeline prove-gate --repo "$REPO"` (prove-gate opens a
-throwaway draft PR and closes it again): every line PASS.
+throwaway draft PR and closes it again): every line PASS. A FAIL that says GitHub did not answer: run it again.
 
 ## 7. Build the VM template and test a sandbox
 

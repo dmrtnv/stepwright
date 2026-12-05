@@ -727,7 +727,7 @@ class FakeGitHub:
     def pull(self, number):
         return self.pulls[int(number)]
 
-    def __call__(self, method, path, token, body=None):
+    def __call__(self, method, path, token, body=None, repeatable=False):
         import re
 
         self.calls.append((method, path, token, body))
@@ -4276,10 +4276,10 @@ class GitHubApiTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def call(self, *answers, method='GET'):
+    def call(self, *answers, method='GET', repeatable=False):
         with mock.patch.object(core.urllib.request, 'urlopen', side_effect=answers) as urlopen:
             try:
-                return core.github_api(method, '/x', 'ghs_test', {} if method == 'POST' else None)
+                return core.github_api(method, '/x', 'ghs_test', {} if method == 'POST' else None, repeatable=repeatable)
             finally:
                 self.calls = urlopen.call_count
 
@@ -4329,6 +4329,31 @@ class GitHubApiTest(unittest.TestCase):
             self.call(DNS_FAILURE, DNS_FAILURE, DNS_FAILURE)
 
         self.assertEqual(self.calls, 3)
+
+    def test_a_repeatable_post_whose_answer_is_lost_is_sent_again(self):
+        lost = http.client.RemoteDisconnected('Remote end closed connection without response')
+        self.assertEqual(self.call(lost, io.BytesIO(b'{"ok": true}'), method='POST', repeatable=True), {'ok': True})
+        self.assertEqual(self.calls, 2)
+
+    def test_a_repeatable_post_with_a_5xx_is_sent_again(self):
+        self.assertEqual(self.call(http_error(502), io.BytesIO(b'{"ok": true}'), method='POST', repeatable=True),
+                         {'ok': True})
+        self.assertEqual(self.calls, 2)
+
+    def test_a_repeatable_post_failing_three_times_is_github_unavailable(self):
+        lost = http.client.RemoteDisconnected('Remote end closed connection without response')
+
+        with self.assertRaisesRegex(core.GitHubUnavailable, 'GitHub POST /x: 502 oops'):
+            self.call(lost, http_error(502), http_error(502), method='POST', repeatable=True)
+
+        self.assertEqual(self.calls, 3)
+
+    def test_a_repeatable_post_with_a_401_is_not_sent_again(self):
+        with self.assertRaisesRegex(core.PipelineError, 'GitHub POST /x: 401 oops') as caught:
+            self.call(http_error(401), io.BytesIO(b'{}'), method='POST', repeatable=True)
+
+        self.assertNotIsInstance(caught.exception, core.GitHubUnavailable)
+        self.assertEqual(self.calls, 1)
 
 
 class GitHubRawTest(unittest.TestCase):
@@ -4922,15 +4947,22 @@ class GitHubDownTest(RunnerCase):
 
     def down(self, path, answer, method=None):
         """Calls to a path holding `path` (with this method) reach the real github_api, whose network answers `answer`
-        (a status, an exception or a body); the rest stay with FakeGitHub."""
-        def route(verb, target, token, body=None):
+        (a status, an exception or a body; a list: one per network call, in order); the rest stay with FakeGitHub."""
+        answers = iter(answer) if isinstance(answer, list) else None
+        self.network_calls = 0
+
+        def network(*_, **__):
+            self.network_calls += 1
+            return self.answer(next(answers) if answers else answer)
+
+        def route(verb, target, token, body=None, repeatable=False):
             if path not in target or method not in (None, verb):
-                return self.github(verb, target, token, body)
+                return self.github(verb, target, token, body, repeatable)
 
             self.github.calls.append((verb, target, token, body))
 
-            with mock.patch.object(core.urllib.request, 'urlopen', side_effect=lambda *_, **__: self.answer(answer)):
-                return GITHUB_API(verb, target, token, body)
+            with mock.patch.object(core.urllib.request, 'urlopen', side_effect=network):
+                return GITHUB_API(verb, target, token, body, repeatable)
 
         core.github_api = route
 
@@ -5107,6 +5139,30 @@ class GitHubDownTest(RunnerCase):
         self.main(FEATURE)
         self.assertEqual(self.state()['status'], 'paused')
         self.assertEqual(self.notifications[-1], 'paused: rules unknown')
+
+    def test_a_lost_token_answer_is_asked_again(self):
+        self.happy_path()
+        core.TOKEN_CACHE.clear()
+        token = json.dumps({'token': 'ghs_test', 'expires_at': time.strftime(
+            '%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))}).encode()
+        self.down('/access_tokens', [http.client.RemoteDisconnected('Remote end closed connection without response'),
+                                     token], method='POST')
+        self.main(FEATURE)
+        state = self.state()
+        self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
+        self.assertFalse([entry for entry in state['history'] if entry['reason'].startswith('retrying')])
+        self.assertFalse([message for message, _ in self.pings if 'GitHub unavailable' in message])
+        self.assertEqual(self.network_calls, 2)
+
+    def test_a_token_mint_failing_three_times_is_a_setup_failure(self):
+        before = self.state()
+        self.down('/access_tokens', http.client.RemoteDisconnected('Remote end closed connection without response'),
+                  method='POST')
+        self.assertEqual(self.main(FEATURE), 1)
+        self.assertIn('/access_tokens: Remote end closed connection without response', self.errors)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.pings, [])
+        self.assertEqual(self.network_calls, 3)
 
     def test_a_failed_bot_identity_retries(self):
         self.happy_path()
@@ -7189,6 +7245,80 @@ class AutonomyTest(RunnerCase):
         self.assertEqual(self.state()['status'], 'paused')
 
 
+class ProveGateTest(unittest.TestCase):
+    """prove-gate: GitHub refusing is a PASS; GitHub not answering is not."""
+
+    def test_a_refusal_passes_and_no_answer_fails(self):
+        def refused():
+            raise core.PipelineError('GitHub PUT /x: 403 nope')
+
+        def down():
+            raise core.GitHubUnavailable('GitHub PUT /x: 502 oops')
+
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertTrue(core.expect_refusal('merging', refused))
+            self.assertFalse(core.expect_refusal('merging', down))
+            self.assertFalse(core.expect_refusal('merging', lambda: {}))
+
+        passed, unanswered, allowed = output.getvalue().splitlines()
+        self.assertEqual(passed, 'PASS  merging: refused (GitHub PUT /x: 403 nope)')
+        self.assertEqual(unanswered, 'FAIL  merging: GitHub did not answer (GitHub PUT /x: 502 oops); run prove-gate again')
+        self.assertEqual(allowed, 'FAIL  merging: allowed')
+
+    def prove(self, merge):
+        """command_prove_gate with a recording github_api whose merge PUT does `merge`; (exit code, output)."""
+        def api(method, path, token, body=None, repeatable=False):
+            if path.endswith('/merge'):
+                return merge()
+
+            if method == 'GET':
+                return {'object': {'sha': 'abc'}}
+
+            if path.endswith('/pulls'):
+                return {'number': 7, 'node_id': 'PR_7'}
+
+            if path.endswith('/comments'):
+                return {'id': 3}
+
+            if path.endswith('/requested_reviewers'):
+                return {'number': 7}
+
+            if path.endswith('/git/refs') and body['ref'].startswith('refs/heads/prove-'):
+                raise core.PipelineError('GitHub POST: 403 not an agent branch')
+
+            if '/contents/.github/' in path:
+                raise core.PipelineError('GitHub PUT: 403 workflows are refused')
+
+            return {}
+
+        rules = [{'type': 'pull_request', 'parameters': {'require_code_owner_review': True}}, {'type': 'update'}]
+
+        with mock.patch.multiple(core, refresh_clone=lambda repo: None, branch_rules=lambda repo, branch: rules,
+                                 installation_token=lambda repo: 'ghs_test', github_api=api,
+                                 app_settings=lambda: {'reviewer': 'someone'}), \
+                mock.patch.object(adapter, 'repo_config', lambda repo: {'base': 'main', 'github': {'protected': ['main']}}), \
+                redirect_stdout(io.StringIO()) as output:
+            return core.command_prove_gate('acme/shop'), output.getvalue()
+
+    def test_a_merge_probe_without_an_answer_fails_the_command(self):
+        def down():
+            raise core.GitHubUnavailable('GitHub PUT /merge: 502 oops')
+
+        code, output = self.prove(down)
+        self.assertEqual(code, 1, output)
+        self.assertIn('FAIL  merging the PR without your approval: GitHub did not answer', output)
+        self.assertNotIn('PASS  merging', output)
+        self.assertIn('PASS  closed PR #7 and deleted agent/prove-', output)
+
+    def test_a_merge_probe_the_gate_refuses_passes_the_command(self):
+        def refused():
+            raise core.PipelineError('GitHub PUT /merge: 403 needs review')
+
+        code, output = self.prove(refused)
+        self.assertEqual(code, 0, output)
+        self.assertIn('PASS  merging the PR without your approval: refused', output)
+
+
 class ExtrasTest(RunnerCase):
     """`start --after`, `answer` and `log`."""
 
@@ -7209,6 +7339,79 @@ class ExtrasTest(RunnerCase):
         self.assertEqual((request.get_header('Title'), request.get_header('Priority'), request.get_header('Click')),
                          (f'shop {FEATURE} 01', 'high', 'https://example/pull/9'))
         self.assertEqual(request.data, b'paused: x')
+
+    def ping(self, *answers, topic='topic-x'):
+        """The real ping with ntfy answering `answers` in order (an exception or a body); (requests sent, output)."""
+        write(core.NTFY_TOPIC, f'{topic}\n')
+        sent = []
+        answers = iter(answers)
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            answer = next(answers)
+
+            if isinstance(answer, BaseException):
+                raise answer
+
+            return io.BytesIO(answer)
+
+        with mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)), \
+                mock.patch.object(core.urllib.request, 'urlopen', urlopen), redirect_stdout(io.StringIO()) as output:
+            core.ping('title', 'message')
+
+        return sent, output.getvalue()
+
+    def test_a_ping_that_fails_once_is_sent_again(self):
+        sent, output = self.ping(DNS_FAILURE, b'')
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn('ntfy failed', output)
+
+    def test_a_lost_or_broken_ntfy_answer_is_sent_again(self):
+        for failure in (http.client.RemoteDisconnected('Remote end closed connection without response'),
+                        http.client.BadStatusLine('')):
+            with self.subTest(failure=failure):
+                sent, output = self.ping(failure, b'')
+                self.assertEqual(len(sent), 2)
+                self.assertNotIn('ntfy failed', output)
+
+    def test_a_ping_failing_three_times_logs_and_never_raises(self):
+        sent, output = self.ping(*[http.client.BadStatusLine('')] * 3)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(output.count('ntfy failed'), 1, output)
+
+    def test_a_topic_file_that_makes_a_bad_url_never_raises(self):
+        def connect(*_, **__):
+            raise AssertionError('the bad URL reached the network')
+
+        for topic in ('topic x', 'topicé'):
+            with self.subTest(topic=topic):
+                write(core.NTFY_TOPIC, f'{topic}\n')
+
+                with mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)), \
+                        mock.patch.object(socket, 'create_connection', connect), \
+                        redirect_stdout(io.StringIO()) as output:
+                    core.ping('title', 'message')
+
+                self.assertEqual(output.getvalue().count('ntfy failed'), 1, output.getvalue())
+
+    def test_an_ntfy_status_is_sent_once(self):
+        sent, output = self.ping(urllib.error.HTTPError('https://ntfy.sh/topic-x', 403, 'Forbidden', {}, io.BytesIO()),
+                                 b'')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(output.count('ntfy failed'), 1, output)
+
+    def test_a_pause_keeps_its_reason_when_the_ping_fails(self):
+        write(core.NTFY_TOPIC, 'topic-x\n')
+        state = self.state()
+
+        with mock.patch.object(core, 'notify', NOTIFY), mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)), \
+                mock.patch.object(core.urllib.request, 'urlopen', side_effect=http.client.BadStatusLine('')), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(core.Stop):
+                core.pause(state, 'needs you: x', 'x')
+
+        state = self.state()
+        self.assertEqual((state['status'], state['reason']), ('paused', 'needs you: x'))
 
     def test_slot_busy_queue_is_not_pinged(self):
         (self.fixture.base / 'logs').mkdir(exist_ok=True)

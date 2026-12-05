@@ -336,24 +336,26 @@ def app_jwt(app):
     return f'{header}.{payload}.{base64url(signed.stdout)}'
 
 
-def github_read(open_request, method, label):
+def github_read(open_request, method, label, repeatable=False):
     """The body of one GitHub request, tried again GITHUB_RETRY_SECONDS later after a network failure (the box's DNS
     or WAN stalls): one before GitHub had the request (connect, send) on any method, one while reading its answer only
-    on a GET (a POST may have landed); a 5xx likewise only on a GET. Any other HTTP status, and the last 5xx, are the
-    caller's: raised as is."""
+    on a GET or a `repeatable` request (one the caller says may land twice; any other POST may have landed); a 5xx
+    likewise. Any other HTTP status, and the last 5xx, are the caller's: raised as is."""
+    again = method == 'GET' or repeatable
+
     for wait in (*GITHUB_RETRY_SECONDS, None):
         try:
             with open_request() as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if method != 'GET' or error.code < 500 or wait is None:
+            if not again or error.code < 500 or wait is None:
                 raise
 
             failure = error
         except urllib.error.URLError as error:
             failure = error.reason
         except (OSError, http.client.HTTPException) as error:
-            if method != 'GET':
+            if not again:
                 raise GitHubUnavailable(f'GitHub {label}: {error}') from None
 
             failure = error
@@ -368,8 +370,9 @@ def github_status_error(code, message):
     return (GitHubUnavailable if code >= 500 else PipelineError)(message)
 
 
-def github_api(method, path, token, body=None):
-    """One GitHub REST (or /graphql) call; the JSON answer, or a PipelineError naming the status and GitHub's message."""
+def github_api(method, path, token, body=None, repeatable=False):
+    """One GitHub REST (or /graphql) call; the JSON answer, or a PipelineError naming the status and GitHub's message.
+    `repeatable`: sending it twice does no harm, so a lost answer or a 5xx is retried as on a GET."""
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(GITHUB_API + path, data=data, method=method, headers={
         'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json',
@@ -379,7 +382,7 @@ def github_api(method, path, token, body=None):
 
     try:
         text = github_read(lambda: urllib.request.urlopen(request, timeout=60), method,
-                           f'{method} {path}').decode(errors='replace')
+                           f'{method} {path}', repeatable).decode(errors='replace')
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors='replace')[:300]
 
@@ -459,7 +462,7 @@ def installation_token(repo):
         raise PipelineError(f'the GitHub App is not installed on {repo}')
 
     answer = github_api('POST', f'/app/installations/{installation}/access_tokens', jwt,
-                        {'repositories': [adapter.short(repo)]})
+                        {'repositories': [adapter.short(repo)]}, repeatable=True)
     expires = parse_iso(answer['expires_at']) if answer.get('expires_at') else time.time() + 3300
     TOKEN_CACHE[repo] = {'token': answer['token'], 'expires': expires, 'installation': installation,
                          'permissions': answer.get('permissions', {})}
@@ -690,7 +693,9 @@ def notify(state, message, click=None, priority='default'):
 
 def ping(title, message, click=None, priority='default'):
     """A phone ping (ntfy) and a log line. `click` opens a URL (the PR) when the notification is tapped; `priority`
-    (ntfy's: high for what needs you, default for news, low for what heals itself) decides how loud it is."""
+    (ntfy's: high for what needs you, default for news, low for what heals itself) decides how loud it is. Sent again
+    GITHUB_RETRY_SECONDS later when ntfy gave no HTTP answer (a lost answer may ping twice); an HTTP status is final.
+    Never raises: a ping that fails is logged."""
     print(f'[{title}] {message}', flush=True)
     topic = ntfy_topic()
 
@@ -703,10 +708,20 @@ def ping(title, message, click=None, priority='default'):
                                      headers={'Title': title, 'Priority': priority,
                                               **({'Click': click} if click else {})})
 
-    try:
-        urllib.request.urlopen(request, timeout=10).close()
-    except OSError as error:
-        print(f'  ntfy failed: {error}', flush=True)
+    for wait in (*GITHUB_RETRY_SECONDS, None):
+        try:
+            urllib.request.urlopen(request, timeout=10).close()
+            return
+        except urllib.error.HTTPError as error:
+            failure = error
+            break
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            failure = error
+
+        if wait is not None:
+            time.sleep(wait)
+
+    print(f'  ntfy failed: {failure}', flush=True)
 
 
 # ---------------------------------------------------------------------------------------------- step context
@@ -7707,6 +7722,9 @@ def command_update(argv):
 def expect_refusal(label, call):
     try:
         call()
+    except GitHubUnavailable as error:
+        print(f'FAIL  {label}: GitHub did not answer ({str(error)[:120]}); run prove-gate again')
+        return False
     except PipelineError as error:
         print(f'PASS  {label}: refused ({str(error)[:120]})')
         return True
