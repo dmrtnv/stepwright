@@ -7266,6 +7266,77 @@ class ExtrasTest(RunnerCase):
                          (f'shop {FEATURE} 01', 'high', 'https://example/pull/9'))
         self.assertEqual(request.data, b'paused: x')
 
+    def ping(self, *answers, topic='topic-x'):
+        """The real ping with ntfy answering `answers` in order (an exception or a body); (requests sent, output)."""
+        write(core.NTFY_TOPIC, f'{topic}\n')
+        sent = []
+        answers = iter(answers)
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            answer = next(answers)
+
+            if isinstance(answer, BaseException):
+                raise answer
+
+            return io.BytesIO(answer)
+
+        with mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)), \
+                mock.patch.object(core.urllib.request, 'urlopen', urlopen), redirect_stdout(io.StringIO()) as output:
+            core.ping('title', 'message')
+
+        return sent, output.getvalue()
+
+    def test_a_ping_that_fails_once_is_sent_again(self):
+        sent, output = self.ping(DNS_FAILURE, b'')
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn('ntfy failed', output)
+
+    def test_a_lost_or_broken_ntfy_answer_is_sent_again(self):
+        for failure in (http.client.RemoteDisconnected('Remote end closed connection without response'),
+                        http.client.BadStatusLine('')):
+            with self.subTest(failure=failure):
+                sent, output = self.ping(failure, b'')
+                self.assertEqual(len(sent), 2)
+                self.assertNotIn('ntfy failed', output)
+
+    def test_a_ping_failing_three_times_logs_and_never_raises(self):
+        sent, output = self.ping(*[http.client.BadStatusLine('')] * 3)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(output.count('ntfy failed'), 1, output)
+
+    def test_a_topic_file_that_makes_a_bad_url_never_raises(self):
+        def connect(*_, **__):
+            raise AssertionError('the bad URL reached the network')
+
+        for topic in ('topic x', 'topicé'):
+            with self.subTest(topic=topic):
+                write(core.NTFY_TOPIC, f'{topic}\n')
+
+                with mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)),                         mock.patch.object(socket, 'create_connection', connect),                         redirect_stdout(io.StringIO()) as output:
+                    core.ping('title', 'message')
+
+                self.assertEqual(output.getvalue().count('ntfy failed'), 1, output.getvalue())
+
+    def test_an_ntfy_status_is_sent_once(self):
+        sent, output = self.ping(urllib.error.HTTPError('https://ntfy.sh/topic-x', 403, 'Forbidden', {}, io.BytesIO()),
+                                 b'')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(output.count('ntfy failed'), 1, output)
+
+    def test_a_pause_keeps_its_reason_when_the_ping_fails(self):
+        write(core.NTFY_TOPIC, 'topic-x\n')
+        state = self.state()
+
+        with mock.patch.object(core, 'notify', NOTIFY), mock.patch.object(core, 'GITHUB_RETRY_SECONDS', (0, 0)), \
+                mock.patch.object(core.urllib.request, 'urlopen', side_effect=http.client.BadStatusLine('')), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(core.Stop):
+                core.pause(state, 'needs you: x', 'x')
+
+        state = self.state()
+        self.assertEqual((state['status'], state['reason']), ('paused', 'needs you: x'))
+
     def test_slot_busy_queue_is_not_pinged(self):
         (self.fixture.base / 'logs').mkdir(exist_ok=True)
         core.update_global_control(parallel=1)

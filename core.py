@@ -693,7 +693,9 @@ def notify(state, message, click=None, priority='default'):
 
 def ping(title, message, click=None, priority='default'):
     """A phone ping (ntfy) and a log line. `click` opens a URL (the PR) when the notification is tapped; `priority`
-    (ntfy's: high for what needs you, default for news, low for what heals itself) decides how loud it is."""
+    (ntfy's: high for what needs you, default for news, low for what heals itself) decides how loud it is. Sent again
+    GITHUB_RETRY_SECONDS later when ntfy gave no HTTP answer (a lost answer may ping twice); an HTTP status is final.
+    Never raises: a ping that fails is logged."""
     print(f'[{title}] {message}', flush=True)
     topic = ntfy_topic()
 
@@ -706,10 +708,20 @@ def ping(title, message, click=None, priority='default'):
                                      headers={'Title': title, 'Priority': priority,
                                               **({'Click': click} if click else {})})
 
-    try:
-        urllib.request.urlopen(request, timeout=10).close()
-    except OSError as error:
-        print(f'  ntfy failed: {error}', flush=True)
+    for wait in (*GITHUB_RETRY_SECONDS, None):
+        try:
+            urllib.request.urlopen(request, timeout=10).close()
+            return
+        except urllib.error.HTTPError as error:
+            failure = error
+            break
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            failure = error
+
+        if wait is not None:
+            time.sleep(wait)
+
+    print(f'  ntfy failed: {failure}', flush=True)
 
 
 # ---------------------------------------------------------------------------------------------- step context

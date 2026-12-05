@@ -32,6 +32,9 @@ What changed for you in each release, newest first. Each release says whether to
   in a later step into a rerun: the fixer gets it.
 - The installation-token request is sent again when GitHub's answer is lost or is a 5xx, 2 s and 8 s apart, like a
   GET. If it heals, nothing is recorded and nobody is pinged. Every other POST and every PATCH is still sent once.
+- A phone ping that gets no answer from ntfy (a failed lookup, a dropped connection) is sent again, 2 s and 8 s
+  apart; a lost answer can make it arrive twice. An ntfy HTTP status is not retried. A ping that still fails is
+  logged as `ntfy failed`, and never turns a pause into "paused: runner error".
 
 ## v0.17 - 2026-11-23
 
