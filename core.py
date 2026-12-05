@@ -3100,15 +3100,18 @@ CI_NETWORK = re.compile(r'getaddrinfo (?:ENOTFOUND|EAI_AGAIN) (?!localhost\b)\S+
                         r'unexpected status from [A-Z]+ request to '
                         r'(?!https?://(?:localhost|127\.0\.0\.1|\[::1\])[:/])\S+: 5\d\d\b')
 CI_STEP_START = '\n##[group]Run '
+CI_STEP_ERROR = '\n##[error]'
 
 
 def ci_network(log):
-    """The network failure a CI log's failed step shows, or None. The step starts at its last `##[group]Run …` line
-    (undocumented, like CI_STEP_FAILED); a log without one (a single step, a job that failed before its first step, a
-    check's output) is read whole."""
+    """The network failure a CI log's failed step shows, or None. The step starts at the last `##[group]Run …` line
+    before the first `##[error]` line (both undocumented, like CI_STEP_FAILED): an action that fails prints no exit
+    code line to cut at, and an `if: always()` step can run after it. A log without a header there (a single step, a
+    job that failed before its first step, a check's output) is read whole."""
     log = log or ''
+    error = log.find(CI_STEP_ERROR)
 
-    return CI_NETWORK.search(log, log.rfind(CI_STEP_START) + 1)
+    return CI_NETWORK.search(log, log.rfind(CI_STEP_START, 0, len(log) if error == -1 else error) + 1)
 
 
 def classify_run(jobs, run, runs_on_sha):

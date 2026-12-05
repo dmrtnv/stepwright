@@ -4504,6 +4504,13 @@ class CiNetworkTest(unittest.TestCase):
         self.assertEqual(self.network(APT_LOG), APT_NETWORK)
         self.assertEqual(self.network(PULL_LOG), PULL_NETWORK)
 
+    def test_an_action_that_fails_without_an_exit_code_is_read_up_to_its_error(self):
+        always_after = timestamped(EARLIER_STEP + [
+            '##[group]Run actions/setup-node@v4', '##[endgroup]', 'Attempting to download 22.x...',
+            '##[error]getaddrinfo EAI_AGAIN nodejs.org', '##[group]Run actions/upload-artifact@v4', '##[endgroup]',
+            '##[error]No files were found with the provided path: playwright-report.'] + TEARDOWN)
+        self.assertEqual(self.network(always_after), 'getaddrinfo EAI_AGAIN nodejs.org')
+
     def test_a_log_without_a_step_header_is_read_whole(self):
         self.assertEqual(self.network(DNS_LOG), 'getaddrinfo ENOTFOUND ***.***.r2.cloudflarestorage.com')
         before_any_step = timestamped(['##[group]Initialize containers', PULL_FAILED, '##[endgroup]',

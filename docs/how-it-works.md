@@ -378,8 +378,8 @@ Tick then polls each done step's PR:
   - the run (or a rerun of it) still runs, or a newer run of its workflow runs on the commit ⇒ wait;
   - it ended without a failed step (timeout, runner not acquired or lost, a cancel; also a failed step whose log is
     gone, or whose own output shows a network failure: a failed DNS lookup, or apt or an image pull getting a 5xx
-    from a proxy or registry; `CI_NETWORK`, read from the failed step's `##[group]Run` line, or the whole log when it
-    has none; that check only) ⇒ GitHub reruns the run's failed jobs (App with Actions write; with read it pauses for
+    from a proxy or registry; `CI_NETWORK`, read from the failed step's `##[group]Run` line, the last one before the
+    first `##[error]` line, or the whole log when it has none; that check only) ⇒ GitHub reruns the run's failed jobs (App with Actions write; with read it pauses for
     your re-run on GitHub), ≤2 per published commit (status, show and the PR comment count them), no fix, then pause
     (a network failure goes to the fixer instead);
   - Actions billing ⇒ pause at once (code goes before waiting, waiting before a rerun; a check outside Actions is
