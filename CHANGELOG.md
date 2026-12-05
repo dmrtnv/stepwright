@@ -30,6 +30,8 @@ What changed for you in each release, newest first. Each release says whether to
 - The network words (DNS and fetch failures) count only in the failed step's own output, from its `##[group]Run`
   line; a log without that line is read whole. A DNS word printed by an earlier step no longer turns a real failure
   in a later step into a rerun: the fixer gets it.
+- The installation-token request is sent again when GitHub's answer is lost or is a 5xx, 2 s and 8 s apart, like a
+  GET. If it heals, nothing is recorded and nobody is pinged. Every other POST and every PATCH is still sent once.
 
 ## v0.17 - 2026-11-23
 

@@ -502,9 +502,10 @@ Tick then polls each done step's PR:
   through the host's resolver.
 - A stalling upstream shows as `getaddrinfo ENOTFOUND` in CI logs: the runner reruns such a job when the failed step
   shows it (`CI_NETWORK`), and its GitHub calls retry a failed connect, a broken GET answer or a GET's 5xx twice
-  (`GITHUB_RETRY_SECONDS`), never a POST or PATCH that may have landed. The clone refresh and the push are tried again
-  the same way when git cannot reach GitHub (a push that landed before the reset repeats as a no-op). What still fails
-  heals at the step's level ([Troubleshooting](troubleshooting.md)).
+  (`GITHUB_RETRY_SECONDS`). A POST or PATCH that may have landed is sent once, except the installation-token POST,
+  retried like a GET: a second mint only leaves an unused token that expires within the hour. The clone refresh and
+  the push are tried again the same way when git cannot reach GitHub (a push that landed before the reset repeats as
+  a no-op). What still fails heals at the step's level ([Troubleshooting](troubleshooting.md)).
 - If it happens often, give systemd-resolved public fallback resolvers and serve stale answers
   (`StaleRetentionSec`).
 

@@ -408,11 +408,11 @@ class EvidenceTest(DeferredCommandCase):
         self.seed(FEATURE, '02', [], number=6)
         original = core.github_api
 
-        def outage(method, path, token, body=None):
+        def outage(method, path, token, body=None, repeatable=False):
             if path.endswith('/pulls/6'):
                 raise core.GitHubUnavailable(f'GitHub {method} {path}: 502')
 
-            return original(method, path, token, body)
+            return original(method, path, token, body, repeatable)
 
         with unittest.mock.patch.object(core, 'github_api', outage):
             self.assertEqual(self.evidence(code=1), {})

@@ -727,7 +727,7 @@ class FakeGitHub:
     def pull(self, number):
         return self.pulls[int(number)]
 
-    def __call__(self, method, path, token, body=None):
+    def __call__(self, method, path, token, body=None, repeatable=False):
         import re
 
         self.calls.append((method, path, token, body))
@@ -4276,10 +4276,10 @@ class GitHubApiTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def call(self, *answers, method='GET'):
+    def call(self, *answers, method='GET', repeatable=False):
         with mock.patch.object(core.urllib.request, 'urlopen', side_effect=answers) as urlopen:
             try:
-                return core.github_api(method, '/x', 'ghs_test', {} if method == 'POST' else None)
+                return core.github_api(method, '/x', 'ghs_test', {} if method == 'POST' else None, repeatable=repeatable)
             finally:
                 self.calls = urlopen.call_count
 
@@ -4329,6 +4329,31 @@ class GitHubApiTest(unittest.TestCase):
             self.call(DNS_FAILURE, DNS_FAILURE, DNS_FAILURE)
 
         self.assertEqual(self.calls, 3)
+
+    def test_a_repeatable_post_whose_answer_is_lost_is_sent_again(self):
+        lost = http.client.RemoteDisconnected('Remote end closed connection without response')
+        self.assertEqual(self.call(lost, io.BytesIO(b'{"ok": true}'), method='POST', repeatable=True), {'ok': True})
+        self.assertEqual(self.calls, 2)
+
+    def test_a_repeatable_post_with_a_5xx_is_sent_again(self):
+        self.assertEqual(self.call(http_error(502), io.BytesIO(b'{"ok": true}'), method='POST', repeatable=True),
+                         {'ok': True})
+        self.assertEqual(self.calls, 2)
+
+    def test_a_repeatable_post_failing_three_times_is_github_unavailable(self):
+        lost = http.client.RemoteDisconnected('Remote end closed connection without response')
+
+        with self.assertRaisesRegex(core.GitHubUnavailable, 'GitHub POST /x: 502 oops'):
+            self.call(lost, http_error(502), http_error(502), method='POST', repeatable=True)
+
+        self.assertEqual(self.calls, 3)
+
+    def test_a_repeatable_post_with_a_401_is_not_sent_again(self):
+        with self.assertRaisesRegex(core.PipelineError, 'GitHub POST /x: 401 oops') as caught:
+            self.call(http_error(401), io.BytesIO(b'{}'), method='POST', repeatable=True)
+
+        self.assertNotIsInstance(caught.exception, core.GitHubUnavailable)
+        self.assertEqual(self.calls, 1)
 
 
 class GitHubRawTest(unittest.TestCase):
@@ -4922,15 +4947,22 @@ class GitHubDownTest(RunnerCase):
 
     def down(self, path, answer, method=None):
         """Calls to a path holding `path` (with this method) reach the real github_api, whose network answers `answer`
-        (a status, an exception or a body); the rest stay with FakeGitHub."""
-        def route(verb, target, token, body=None):
+        (a status, an exception or a body; a list: one per network call, in order); the rest stay with FakeGitHub."""
+        answers = iter(answer) if isinstance(answer, list) else None
+        self.network_calls = 0
+
+        def network(*_, **__):
+            self.network_calls += 1
+            return self.answer(next(answers) if answers else answer)
+
+        def route(verb, target, token, body=None, repeatable=False):
             if path not in target or method not in (None, verb):
-                return self.github(verb, target, token, body)
+                return self.github(verb, target, token, body, repeatable)
 
             self.github.calls.append((verb, target, token, body))
 
-            with mock.patch.object(core.urllib.request, 'urlopen', side_effect=lambda *_, **__: self.answer(answer)):
-                return GITHUB_API(verb, target, token, body)
+            with mock.patch.object(core.urllib.request, 'urlopen', side_effect=network):
+                return GITHUB_API(verb, target, token, body, repeatable)
 
         core.github_api = route
 
@@ -5107,6 +5139,30 @@ class GitHubDownTest(RunnerCase):
         self.main(FEATURE)
         self.assertEqual(self.state()['status'], 'paused')
         self.assertEqual(self.notifications[-1], 'paused: rules unknown')
+
+    def test_a_lost_token_answer_is_asked_again(self):
+        self.happy_path()
+        core.TOKEN_CACHE.clear()
+        token = json.dumps({'token': 'ghs_test', 'expires_at': time.strftime(
+            '%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))}).encode()
+        self.down('/access_tokens', [http.client.RemoteDisconnected('Remote end closed connection without response'),
+                                     token], method='POST')
+        self.main(FEATURE)
+        state = self.state()
+        self.assertEqual((state['stage'], state['status']), ('done', 'done'), state['reason'])
+        self.assertFalse([entry for entry in state['history'] if entry['reason'].startswith('retrying')])
+        self.assertFalse([message for message, _ in self.pings if 'GitHub unavailable' in message])
+        self.assertEqual(self.network_calls, 2)
+
+    def test_a_token_mint_failing_three_times_is_a_setup_failure(self):
+        before = self.state()
+        self.down('/access_tokens', http.client.RemoteDisconnected('Remote end closed connection without response'),
+                  method='POST')
+        self.assertEqual(self.main(FEATURE), 1)
+        self.assertIn('/access_tokens: Remote end closed connection without response', self.errors)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.pings, [])
+        self.assertEqual(self.network_calls, 3)
 
     def test_a_failed_bot_identity_retries(self):
         self.happy_path()
