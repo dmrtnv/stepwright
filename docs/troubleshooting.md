@@ -40,11 +40,13 @@ Each item is the status or message, then what you do.
   - Never run `sbx …` by hand while it is down: that autostarts the daemon which blocks the unit.
   - After an unattended docker-sbx upgrade (`/var/log/apt/history.log`) the unit restarts itself
     (`Restart=always`); rerun `sandbox/gate.py`.
-- "CI … not a code failure (network: …): rerun n/2": nothing: a failed DNS lookup in the job (CI VMs resolve
-  through the host, see [Host DNS](how-it-works.md#host-dns)); GitHub reruns it.
-- `paused`, "respond-N blocked: … `getaddrinfo ENOTFOUND` …" or a network timeout in a CI job: the reruns were
-  spent, or a timeout left no DNS words in the log: check [Host DNS](how-it-works.md#host-dns), rerun the failed jobs on
-  GitHub, then `pipeline <name> --detach`.
+- "CI … not a code failure (network: …): rerun n/2": nothing: the failed step shows a failed DNS lookup (CI VMs
+  resolve through the host, see [Host DNS](how-it-works.md#host-dns)), or a proxy or registry answering apt or an
+  image pull with a 5xx; GitHub reruns it.
+- `paused`, "respond-N blocked: … `getaddrinfo ENOTFOUND` …", a fetch's 5xx or a network timeout in a CI job: the
+  reruns were spent, an earlier step printed it (only the failed step's output counts), or a timeout left no network
+  words in the log: check [Host DNS](how-it-works.md#host-dns), rerun the failed jobs on GitHub, then
+  `pipeline <name> --detach`.
 - `ready`, "… limit until <time>": nothing: tick resumes after the reset.
 - `ready`, "stopped by the kill switch": `pipeline stop --clear`.
 - `ready`, "retrying (n/3) after: …": nothing: tick retries 15 min later; after the 3rd retry it pauses with the
@@ -77,8 +79,9 @@ Each item is the status or message, then what you do.
 - "CI … did not run: GitHub Actions billing": fix the org's Actions billing or spending limit, re-run on GitHub,
   then `pipeline <name>`.
 - "CI … GitHub refused the rerun (…)": re-run the job on GitHub, then `pipeline <name>`.
-- "respond-K blocked: … not caused by this branch": a DNS failure is rerun by itself (≤2×); this one wasn't,
-  or the reruns were spent: rerun the failed job on GitHub, then `pipeline <name>` (asks CI again).
+- "respond-K blocked: … not caused by this branch": a network failure in the failed step is rerun by itself (≤2×);
+  this one wasn't (no DNS words or fetch 5xx in the failed step), or the reruns were spent: rerun the failed job on
+  GitHub, then `pipeline <name>` (asks CI again).
 - "PR #n now points at …: someone else pushed": review and merge it yourself (tick sees the merge and starts the
   next step), or push the named commit back and re-run.
 - "PR #n was closed unmerged": reopen it and re-run, or delete the feature folder (a note "sbx rm … failed": remove

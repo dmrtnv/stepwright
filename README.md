@@ -105,8 +105,8 @@ Anyone who knows the topic can read them. Keep it secret.
 - Publish refuses to push unless the base branch requires a PR with at least one code-owner approval. It checks
   before every push.
 - Its private key has no expiry. To revoke it, delete the key under the App's **Private keys**, or delete the App.
-- **Actions write** (optional) lets the App rerun CI that failed without a failed step. It also lets the App
-  dispatch any workflow on its own branches and delete runs, logs and caches.
+- **Actions write** (optional) lets the App rerun CI that failed with no failed step or on a network failure. It also
+  lets the App dispatch any workflow on its own branches and delete runs, logs and caches.
 - Grant Actions write only once deploy environments allow deploys from reviewed branches alone, with the deploy
   secrets in those environments.
 

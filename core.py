@@ -3088,11 +3088,30 @@ CI_WHY_NOISE = re.compile(r'The operation was canceled\.|Process completed with 
 # Seen live (2026-10-07): "The job was not started because recent account payments have failed or your spending
 # limit needs to be increased." Undocumented wording: if it changes, the runs are rerun (≤ CI_RERUNS) instead.
 CI_BILLING = re.compile(r'spending limit|payments have failed', re.IGNORECASE)
-# A lookup that failed in the job VM (it resolves through the runner host's DNS, which can stall): Node, curl/git, glibc
-# and Go words. Not ECONNRESET or "socket hang up": a crashed local app server says those too.
+# A network failure in the job VM, not the code: a failed lookup (Node, curl/git, glibc and Go words; the job resolves
+# through the runner host's DNS, which can stall), or a tool's own fetch-failure line with a URL and a 5xx (apt; the
+# container runtime, behind a docker pull or an Engine API client). A marker is added only with a captured real log
+# line as its test. Never a bare status, ECONNRESET or "socket hang up": a crashed app server under test prints those.
+# A 4xx is the code's, and so is a registry on the job's own localhost. Read in the failed step only (ci_network).
 CI_NETWORK = re.compile(r'getaddrinfo (?:ENOTFOUND|EAI_AGAIN) (?!localhost\b)\S+|Could not resolve host|'
                         r'Temporary failure in name resolution|'
-                        r'lookup \S+ on \S+:53: (?:read udp \S+: i/o timeout|server misbehaving)')
+                        r'lookup \S+ on \S+:53: (?:read udp \S+: i/o timeout|server misbehaving)|'
+                        r'E: Failed to fetch \S+  5\d\d\b|'
+                        r'unexpected status from [A-Z]+ request to '
+                        r'(?!https?://(?:localhost|127\.0\.0\.1|\[::1\])[:/])\S+: 5\d\d\b')
+CI_STEP_START = '\n##[group]Run '
+CI_STEP_ERROR = '\n##[error]'
+
+
+def ci_network(log):
+    """The network failure a CI log's failed step shows, or None. The step starts at the last `##[group]Run …` line
+    before the first `##[error]` line (both undocumented, like CI_STEP_FAILED): an action that fails prints no exit
+    code line to cut at, and an `if: always()` step can run after it. A log without a header there (a single step, a
+    job that failed before its first step, a check's output) is read whole."""
+    log = log or ''
+    error = log.find(CI_STEP_ERROR)
+
+    return CI_NETWORK.search(log, log.rfind(CI_STEP_START, 0, len(log) if error == -1 else error) + 1)
 
 
 def classify_run(jobs, run, runs_on_sha):
@@ -3268,7 +3287,7 @@ def poll_pr(state):
     """A done step waits for its PR. Merged ⇒ closed. Closed unmerged ⇒ paused. Conflicting ⇒ update (rebase). CI on
     the published commit: red on a moved base ⇒ update (rebase); red by the code ⇒ update with the failed job's log
     (CI_FIXES times, then while its failing lines are new to every pushed fix, ≤ CI_FIXES_MAX); red by a run still
-    running or superseded ⇒ wait; red otherwise (timeout, runner, a log that shows a failed DNS lookup) ⇒ rerun
+    running or superseded ⇒ wait; red otherwise (timeout, runner, a failed step that shows a network failure) ⇒ rerun
     (≤ CI_RERUNS times); green ⇒ ready for review."""
     repo, token = state['repo'], installation_token(state['repo'])
     context = step_context(state)
@@ -3344,10 +3363,10 @@ def poll_pr(state):
                 continue
 
             log = ci_log(repo, verdict['check'], token)
-            network = CI_NETWORK.search(log or '') if state['ci'].get('reruns', 0) < CI_RERUNS else None
+            network = ci_network(log) if state['ci'].get('reruns', 0) < CI_RERUNS else None
 
             if network and verdict['run']:
-                # A lookup failed, not the code: a rerun. This check only, so a sibling's real failure is still fixed
+                # The network failed, not the code: a rerun. This check only, so a sibling's real failure is still fixed
                 # from its own log; once the reruns are spent, the fixer gets it.
                 verdict.update(kind='infra', why=f'network: {network.group(0)}')
                 log = None
