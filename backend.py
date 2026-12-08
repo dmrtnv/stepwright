@@ -319,6 +319,21 @@ def reachable(name, url):
     return ok, f'rc={result.returncode} http={code or "-"} {" ".join(body.split())[:80]!r}'
 
 
+def traffic(name):
+    """The VM's own eth0 counters since boot as (received, sent) bytes, or None when they cannot be read. sbx counts
+    a VM's connections, never its bytes."""
+    result = exec(name, ['cat', '/proc/net/dev'], timeout=30)
+
+    for line in result.stdout.splitlines() if result.returncode == 0 else []:
+        interface, _, counters = line.partition(':')
+        fields = counters.split()
+
+        if interface.strip() == 'eth0' and len(fields) > 8 and fields[0].isdigit() and fields[8].isdigit():
+            return int(fields[0]), int(fields[8])
+
+    return None
+
+
 # ---------------------------------------------------------------------------------------------- files
 
 

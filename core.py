@@ -1012,10 +1012,20 @@ def make_branch(state, context):
     backend.fetch_branch(name, context['clone'], branch, context['ref'], context['origin_base'])
 
 
+def setup_traffic(before, after):
+    """What a setup downloaded and uploaded, from the VM's counters before and after it."""
+    if before is None or after is None or after[0] < before[0] or after[1] < before[1]:
+        return 'not read'
+
+    return f'{(after[0] - before[0]) / 1e6:.1f} MB down, {(after[1] - before[1]) / 1e6:.1f} MB up'
+
+
 def run_setup(state, context):
     config = context['config']
+    before = backend.traffic(context['name'])
     failures, seal_failures = backend.setup(context['name'], context['workspace'], config['setup'],
                                             config['setupEgress'], lambda text: append_log(state, 'setup', text))
+    print(f"  traffic {context['name']} setup: {setup_traffic(before, backend.traffic(context['name']))}", flush=True)
     log = f".pipeline/{state['id']}-setup.log"
 
     if seal_failures:
