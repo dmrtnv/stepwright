@@ -6,6 +6,8 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (no stage kit or `STAGES` change).
+
 ### Added
 
 - The run's output has one line per setup with the bytes it moved, `traffic <vm> setup: <n> MB down, <n> MB up`,
