@@ -45,6 +45,7 @@ BUILD_TIMEOUT_SECONDS = 1800
 # sbx never adds docker.io/library/ itself, and `sbx template load` stores the image under that full name.
 TEMPLATE_REPOSITORY = 'docker.io/library/pipeline-sandbox'
 TEMPLATE_CACHE = Path(os.environ.get('XDG_CACHE_HOME') or HOME / '.cache') / 'pipeline'  # build-template.sh's tars
+REPO_CACHE = TEMPLATE_CACHE / 'repos'  # the box's own download cache, <owner>/<repo>/current/ (cache_files)
 
 # Where things live inside a sandbox. The test fake keeps each sandbox in a host directory and points these there, so
 # no path is ever rewritten between host and VM.
@@ -71,6 +72,11 @@ def workspace(name, source):
 
 def kit_dir(name):
     return f'{home(name)}/.claude'
+
+
+def cache_dir(name):
+    """Where a new sandbox gets its copy of the box's download cache: setup's PIPELINE_CACHE."""
+    return f'{home(name)}/.cache/pipeline'
 
 
 def memory_dir(name):
@@ -337,7 +343,7 @@ def traffic(name):
 # ---------------------------------------------------------------------------------------------- files
 
 
-def copy_in(name, host_path, vm_dir):
+def copy_in(name, host_path, vm_dir, timeout=600):
     """Copies a host file or directory into vm_dir (a directory lands inside an existing one, so the target goes
     first). Follows host symlinks (skills may be links)."""
     target = f'{vm_dir.rstrip("/")}/{Path(host_path).name}'
@@ -346,7 +352,30 @@ def copy_in(name, host_path, vm_dir):
     if prepared.returncode != 0:
         raise BackendError(f'{name}: preparing {target}: {prepared.stderr.strip()[-300:]}')
 
-    sbx('cp', '-L', str(host_path), f'{name}:{vm_dir.rstrip("/")}/', timeout=600, check=True)
+    sbx('cp', '-L', str(host_path), f'{name}:{vm_dir.rstrip("/")}/', timeout=timeout, check=True)
+
+
+def cache_files(repo):
+    """The box's download cache for a repo as (files, refusal): the regular files of REPO_CACHE/<repo>/current, with
+    None; ([], None) without that folder; ([], why) for one that is not safe to hand to a sandbox. Its content
+    reaches setup in every new sandbox, so `current` must resolve to a folder directly inside REPO_CACHE/<repo> that
+    the user owns and no one else can write. Links inside it are left out: copy_in would follow them."""
+    folder = REPO_CACHE / repo
+    current = folder / 'current'
+
+    if not current.exists():
+        return [], None
+
+    resolved = current.resolve()
+    status = resolved.stat()
+
+    if resolved.parent != folder.resolve() or not resolved.is_dir():
+        return [], f'{current} does not point at a folder inside {folder}'
+
+    if status.st_uid != os.getuid() or status.st_mode & 0o022:
+        return [], f'{resolved} must be yours and writable by you only (chmod 755)'
+
+    return sorted(entry for entry in resolved.iterdir() if entry.is_file() and not entry.is_symlink()), None
 
 
 def write_file(name, vm_path, text):
@@ -540,10 +569,11 @@ def remove(name):
     return sbx('rm', '--force', name, timeout=300)
 
 
-def setup(name, workdir, commands, egress, log):
-    """Runs the repo's setup commands with only its setup hosts reachable, then removes them and proves the agent
-    phase is sealed again (example.com and a setup host unreachable). Returns (failures, seal_failures), both [] when
-    green: a failed allow or command can pass on a retry; a failed rm or a canary leak leaves the agent phase open."""
+def setup(name, workdir, commands, egress, log, env=None):
+    """Runs the repo's setup commands (with `env`) with only its setup hosts reachable, then removes them and proves
+    the agent phase is sealed again (example.com and a setup host unreachable). Returns (failures, seal_failures),
+    both [] when green: a failed allow or command can pass on a retry; a failed rm or a canary leak leaves the agent
+    phase open."""
     if egress:
         allowed = policy('allow', 'network', '--sandbox', name, ','.join(egress))
 
@@ -555,7 +585,7 @@ def setup(name, workdir, commands, egress, log):
 
     try:
         for command in commands:
-            result = sh(name, command, workdir=workdir, timeout=3600)
+            result = sh(name, command, env=env, workdir=workdir, timeout=3600)
             log(f'setup: {command} → exit {result.returncode}\n{result.stdout}{result.stderr}')
 
             if result.returncode != 0:

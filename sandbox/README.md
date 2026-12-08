@@ -26,6 +26,9 @@ pipeline template build                        # the target template (config.jso
   `anthropic.com`/`claude.ai`/`claude.com` is denied per sandbox right after `sbx create`.
 - Setup phase (runner's commands): per-sandbox allow of `setupEgress` from `pipeline.json`, removed before any
   agent stage (`sbx policy rm network --sandbox <name> --resource <host>`; takes effect live).
+- Download cache: a new sandbox gets the box's cache for its repo by `sbx cp`, once, right after its egress is
+  locked (docs/how-it-works.md "Download cache"). A copy, never a mount: no host folder stays visible in the VM and
+  no new network path opens. `sbx cp` moved 790 MB in 3 s (sbx 0.55.0).
 
 ## Known sbx facts
 
