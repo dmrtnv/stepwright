@@ -10,6 +10,10 @@ What changed for you in each release, newest first. Each release says whether to
 
 - The run's output has one line per setup with the bytes it moved, `traffic <vm> setup: <n> MB down, <n> MB up`,
   read from the VM's own network counter before and after the setup commands. `not read` when the VM did not answer.
+- A new sandbox gets a copy of the box's download cache for its repo before setup, when the box keeps one in
+  `~/.cache/pipeline/repos/<owner>/<repo>/current/`. Setup commands see the copy in `PIPELINE_CACHE`. One measured
+  pnpm setup went from 617 MB to 29 MB. Nothing changes without the folder
+  ([Download cache](docs/how-it-works.md#download-cache), [INSTALL step 8.3](INSTALL.md#83-reuse-downloads-in-new-sandboxes-optional)).
 
 ## v0.18 - 2026-12-05
 
