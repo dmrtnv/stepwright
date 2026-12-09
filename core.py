@@ -108,6 +108,7 @@ LIMIT_MARGIN_SECONDS = 120
 LIMIT_UNKNOWN_WAIT_SECONDS = 30 * 60
 STOP_GRACE_SECONDS = 120
 KILL_SWITCH_WAIT_SECONDS = 300
+CACHE_COPY_TIMEOUT_SECONDS = 300  # per file of the box's download cache: sbx cp moved 790 MB in 3 s
 CHECK_TIMEOUT_SECONDS = 3600
 PR_TEXT_TIMEOUT_SECONDS = 60  # the pr-text skill's check.py, run by the respond gate
 STDERR_TAIL_CHARS = 300
@@ -911,6 +912,21 @@ def ensure_template(state):
                           if failures in TEMPLATE_PINGS else None)
 
 
+def copy_cache(state, name):
+    """A new sandbox gets the box's download cache for its repo, when the box keeps one: once, at creation, so a
+    setup retry never copies again. Without it, or when the copy fails, setup downloads as it always did."""
+    files, refusal = backend.cache_files(state['repo'])
+
+    try:
+        if refusal:
+            raise backend.BackendError(refusal)
+
+        for path in files:
+            backend.copy_in(name, path, backend.cache_dir(name), timeout=CACHE_COPY_TIMEOUT_SECONDS)
+    except backend.BackendError as error:
+        note(state, f'the download cache was not copied into {name}, setup downloads instead: {error}')
+
+
 def ensure_sandbox(state):
     """The step's VM, running: created (clone of the host clone, egress locked) when missing, then per run the kit,
     and per sandbox the branch (fresh from origin/<base>, or from the host ref when the VM was lost) and setup."""
@@ -936,6 +952,7 @@ def ensure_sandbox(state):
                         'sbx ls; sbx diagnose; pipeline template', 'sandbox create failed')
 
         backend.lock_egress(name)
+        copy_cache(state, name)
         KIT_COPIED.discard(name)
     else:
         if current == 'running' and name not in ACTIVE_SANDBOXES:
@@ -1023,8 +1040,10 @@ def setup_traffic(before, after):
 def run_setup(state, context):
     config = context['config']
     before = backend.traffic(context['name'])
+    cached = backend.cache_files(state['repo'])[0]
     failures, seal_failures = backend.setup(context['name'], context['workspace'], config['setup'],
-                                            config['setupEgress'], lambda text: append_log(state, 'setup', text))
+                                            config['setupEgress'], lambda text: append_log(state, 'setup', text),
+                                            env={'PIPELINE_CACHE': backend.cache_dir(context['name'])} if cached else None)
     print(f"  traffic {context['name']} setup: {setup_traffic(before, backend.traffic(context['name']))}", flush=True)
     log = f".pipeline/{state['id']}-setup.log"
 

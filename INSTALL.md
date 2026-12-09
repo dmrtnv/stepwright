@@ -337,6 +337,34 @@ systemctl --user enable --now pipeline-upkeep.timer
 
 **Check:** `systemctl --user list-timers pipeline-upkeep.timer` shows the next run at 04:42.
 
+### 8.3 Reuse downloads in new sandboxes (optional)
+
+Every new sandbox downloads the repo's packages again. This saves them once on the host, for a pnpm project; the
+pipeline copies them into each new sandbox. Run it again when the lockfile changes.
+
+```bash
+REPO=<owner>/<repo>
+CHECKOUT=$HOME/code/<repo>
+BASE=main
+CACHE=$HOME/.cache/pipeline/repos/$REPO
+STAMP=$(date +%Y%m%dT%H%M%S)
+WORK=$(mktemp -d)
+mkdir -p "$CACHE/$STAMP" "$WORK/tree"
+git -C "$CHECKOUT" archive "origin/$BASE" | tar -x -C "$WORK/tree"
+pnpm_config_store_dir="$WORK/store" pnpm_config_cache_dir="$WORK/cache" pnpm --dir "$WORK/tree" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+tar -cf "$CACHE/$STAMP/deps.tar" -C "$WORK" store
+[ ! -e "$WORK/cache/lockfile-verified.jsonl" ] || tar -rf "$CACHE/$STAMP/deps.tar" -C "$WORK" cache/lockfile-verified.jsonl
+chmod 755 "$CACHE" "$CACHE/$STAMP"
+ln -sfn "$STAMP" "$CACHE/current"
+rm -rf "$WORK"
+```
+
+Then add the two `setup` commands from [Download cache](docs/how-it-works.md#download-cache) to your
+`.claude/pipeline.json`. That section also says who may fill the folder, and how to add Docker images.
+
+**Check:** `tar -tf "$CACHE/current/deps.tar" | head -3` lists paths under `store/`, and the next new step's
+`NN-setup.log` shows `downloaded 0` for `pnpm install`.
+
 ## 9. Run your first feature
 
 1. In your checkout, start Claude Code and run `/pipeline-feature <name>`. It interviews you and writes the steps

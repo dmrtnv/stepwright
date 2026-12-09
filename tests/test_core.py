@@ -279,6 +279,9 @@ elif command == 'cp':
     source_path, source_vm = resolve(source)
     target_path, _ = resolve(target)
 
+    if os.environ.get('FAKE_SBX_CP_FAIL') and os.environ['FAKE_SBX_CP_FAIL'] in source_path:
+        fail(f'error: copy {source_path}: connection reset by peer')
+
     if not os.path.lexists(source_path.rstrip('/')):
         fail(f'error: path "{source_path}" not found in {"container" if source_vm else "host"}')
 
@@ -2186,6 +2189,108 @@ class RunnerTest(RunnerCase):
         self.assertIn(f'  traffic {SANDBOX} setup: not read\n', self.output)
         self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
 
+    def box_cache(self, mode=0o755, current=None):
+        """The box's download cache for REPO: one fill behind `current` (or `current` pointing elsewhere), holding
+        two files and a link that leaves it."""
+        root = self.fixture.base / 'box-cache'
+        fill = root / REPO / '20261208T170000'
+        fill.mkdir(parents=True)
+        (fill / 'deps.tar').write_text('deps')
+        (fill / 'images.tar').write_text('images')
+        (self.fixture.base / 'secret').write_text('secret')
+        (fill / 'linked').symlink_to(self.fixture.base / 'secret')
+        fill.chmod(mode)
+        (fill.parent / 'current').symlink_to(current or fill.name)
+        patcher = mock.patch.object(backend, 'REPO_CACHE', root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        return fill
+
+    def cache_copies(self):
+        target = f'{SANDBOX}:{backend.cache_dir(SANDBOX)}/'
+
+        return sorted(Path(call[-2]).name for call in self.sbx_calls() if call[:1] == ['cp'] and call[-1] == target)
+
+    def setup_environments(self):
+        return [call[call.index('-e') + 1] if '-e' in call else None for call in self.sbx_calls()
+                if call[:1] == ['exec'] and call[-1] == 'pnpm install --frozen-lockfile']
+
+    def test_a_new_sandbox_gets_the_box_cache_and_setup_sees_where_it_is(self):
+        self.happy_path()
+        self.box_cache()
+
+        with mock.patch.object(backend, 'copy_in', wraps=backend.copy_in) as copy_in:
+            self.main(FEATURE, '--until', 'plan')
+
+        vm_cache = Path(backend.cache_dir(SANDBOX))
+        self.assertEqual(self.cache_copies(), ['deps.tar', 'images.tar'], 'each regular file once; never the link')
+        self.assertEqual([call.kwargs for call in copy_in.call_args_list if call.args[2] == str(vm_cache)],
+                         [{'timeout': core.CACHE_COPY_TIMEOUT_SECONDS}] * 2)
+        self.assertEqual({path.name: path.read_text() for path in vm_cache.iterdir()},
+                         {'deps.tar': 'deps', 'images.tar': 'images'})
+        self.assertEqual(self.setup_environments(), [f'PIPELINE_CACHE={vm_cache}'])
+        self.assertEqual(self.state()['notes'], [])
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_setup_retry_does_not_copy_the_box_cache_again(self):
+        self.happy_path()
+        self.box_cache()
+        self.pnpm({'install --frozen-lockfile': [{'code': 1, 'output': 'ERR_PNPM_OUTDATED_LOCKFILE'}]})
+        self.main(FEATURE, '--until', 'plan')
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+        self.assertEqual(self.cache_copies(), ['deps.tar', 'images.tar'])
+        self.assertEqual(self.setup_environments(), [f'PIPELINE_CACHE={backend.cache_dir(SANDBOX)}'] * 2)
+
+    def test_without_a_box_cache_setup_runs_as_before(self):
+        self.happy_path()
+        self.main(FEATURE, '--until', 'plan')
+        plain = [call for call in self.sbx_calls() if call != ['exec', SANDBOX, '--', 'cat', '/proc/net/dev']]
+        self.assertEqual(self.cache_copies(), [])
+        self.assertEqual(self.setup_environments(), [None])
+        self.assertEqual(self.state()['notes'], [])
+        self.assertFalse(any('PIPELINE_CACHE' in ' '.join(call) or '.cache/pipeline' in ' '.join(call)
+                             for call in plain), 'no sbx call names the cache')
+
+    def test_a_box_cache_link_that_leaves_its_folder_is_not_copied(self):
+        self.happy_path()
+        elsewhere = self.fixture.base / 'elsewhere'
+        elsewhere.mkdir(mode=0o755)
+        (elsewhere / 'deps.tar').write_text('not the cache')
+        self.box_cache(current=elsewhere)
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.cache_copies(), [])
+        self.assertEqual(self.setup_environments(), [None])
+        self.assertEqual(len(self.state()['notes']), 1, self.state()['notes'])
+        self.assertIn(f'the download cache was not copied into {SANDBOX}, setup downloads instead: ',
+                      self.state()['notes'][0])
+        self.assertIn('does not point at a folder inside', self.state()['notes'][0])
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_box_cache_others_can_write_is_not_copied(self):
+        self.happy_path()
+        self.box_cache(mode=0o775)
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.cache_copies(), [])
+        self.assertEqual(self.setup_environments(), [None])
+        self.assertIn('must be yours and writable by you only', self.state()['notes'][0])
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_failed_box_cache_copy_still_runs_setup(self):
+        self.happy_path()
+        self.box_cache()
+
+        with mock.patch.dict(os.environ, {'FAKE_SBX_CP_FAIL': 'images.tar'}):
+            self.main(FEATURE, '--until', 'plan')
+
+        self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 1)
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+        self.assertEqual(len(self.state()['notes']), 1, self.state()['notes'])
+        self.assertIn(f'the download cache was not copied into {SANDBOX}, setup downloads instead: ',
+                      self.state()['notes'][0])
+        self.assertIn('connection reset by peer', self.state()['notes'][0])
+
     def test_a_failed_sandbox_create_retries_three_times_then_pauses(self):
         with mock.patch.dict(os.environ, {'FAKE_SBX_CREATE_FAIL': '1'}):
             for attempt in (1, 2, 3):
@@ -2814,6 +2919,15 @@ class RulesStagingTest(unittest.TestCase):
         patcher = mock.patch.object(backend, 'HOME', self.home)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_copy_in_gives_sbx_cp_its_timeout(self):
+        done = subprocess.CompletedProcess([], 0, '', '')
+
+        with mock.patch.object(backend, 'sh', return_value=done), mock.patch.object(backend, 'sbx') as sbx:
+            backend.copy_in('vm', self.base / 'deps.tar', '/home/agent/.cache/pipeline', timeout=300)
+            backend.copy_in('vm', self.base / 'CLAUDE.md', '/home/agent/.claude')
+
+        self.assertEqual([call.kwargs['timeout'] for call in sbx.call_args_list], [300, 600])
 
     def test_stage_rules_follows_links_and_leaves_out_pycache(self):
         expected = write_rules(self.base, self.home / '.claude/rules')
