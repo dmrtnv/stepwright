@@ -6,6 +6,13 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (no stage kit or `STAGES` change).
+
+### Added
+
+- The run's output has one line per setup with the bytes it moved, `traffic <vm> setup: <n> MB down, <n> MB up`,
+  read from the VM's own network counter before and after the setup commands. `not read` when the VM did not answer.
+
 ## v0.18 - 2026-12-05
 
 **Rerun the gate:** no (no stage kit or `STAGES` change).

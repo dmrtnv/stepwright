@@ -414,6 +414,9 @@ Tick then polls each done step's PR:
 - stage logs (stream-json): `<name>/.pipeline/NN-<stage>.log`; the final answer:
   `tail -n 1 <log> | jq .structured_output`.
 - gate and setup output: `<name>/.pipeline/NN-gates.log`, `NN-setup.log`.
+- what a setup downloaded: one line per setup in the run's output (`~/.local/state/pipeline/<repo>-<name>.out` for a
+  run started by tick), `traffic <vm> setup: <n> MB down, <n> MB up`. It is the VM's own network counter, read
+  before and after the setup commands; `not read` when the VM did not answer.
 - old logs: after `pipeline gc` an old stage, gate or setup log of a merged step is the log's name plus `.xz`, with
   tokens shown as `…`. Read it with `xzcat`, e.g. `xzcat <log>.xz | tail -n 1 | jq .structured_output` for a stage log.
   `pipeline log` and `show` read raw logs only.

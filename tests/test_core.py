@@ -191,6 +191,22 @@ elif command == 'exec':
             save(meta)
             print(f'Sandbox {name} started successfully', file=sys.stderr)
 
+    if rest == ['cat', '/proc/net/dev']:
+        # The VM's eth0 counters: 540 MB received and 3 MB sent between one read and the next.
+        if os.environ.get('FAKE_SBX_TRAFFIC_FAIL'):
+            fail('cat: /proc/net/dev: Input/output error')
+
+        reads = root / name / 'traffic-reads'
+        count = int(reads.read_text()) if reads.exists() else 0
+        reads.write_text(str(count + 1))
+        print('Inter-|   Receive                                                |  Transmit\n'
+              ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls '
+              'carrier compressed\n'
+              '    lo:    1000      10    0    0    0     0          0         0     1000      10    0    0    0     0'
+              '       0          0\n'
+              f'  eth0: {2_000_000 + count * 540_000_000} 742 0 0 0 0 0 0 {1_000_000 + count * 3_000_000} 568 0 0 0 0 0 0')
+        sys.exit(0)
+
     if rest[0] == 'pkill':
         # Only this sandbox's processes: a real pkill in a VM never reaches the host.
         signal_name = rest[1].lstrip('-')
@@ -2153,6 +2169,21 @@ class RunnerTest(RunnerCase):
         self.assertEqual(self.claude_calls(), [])
         self.main(FEATURE, '--until', 'plan')
         self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 2)
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_setup_prints_the_bytes_it_moved(self):
+        self.happy_path()
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual([line for line in self.output.splitlines() if 'traffic' in line],
+                         [f'  traffic {SANDBOX} setup: 540.0 MB down, 3.0 MB up'])
+
+    def test_a_setup_whose_bytes_cannot_be_read_still_runs_the_stage(self):
+        self.happy_path()
+
+        with mock.patch.dict(os.environ, {'FAKE_SBX_TRAFFIC_FAIL': '1'}):
+            self.main(FEATURE, '--until', 'plan')
+
+        self.assertIn(f'  traffic {SANDBOX} setup: not read\n', self.output)
         self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
 
     def test_a_failed_sandbox_create_retries_three_times_then_pauses(self):
