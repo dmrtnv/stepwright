@@ -400,7 +400,6 @@ class CliTest(HostCase):
         self.assertIn('retune ci: reserve 8.0 · p95+512 8.2 (raise the reserve)\n', stdout.getvalue())
         self.assertNotIn('retune pl', stdout.getvalue(), 'no pl peaks yet')
 
-
     def status(self):
         with mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
             code = self.cli['main'](['status'])
@@ -436,6 +435,7 @@ class CliTest(HostCase):
         (self.base / 'proc/51/cmdline').write_bytes(b'')
         self.vms([('pl-shop-b-01', 'stopped', 8192)])
         self.assertNotIn('blind:', self.status()[1], 'no running VM, nothing to find')
+
 
 if __name__ == '__main__':
     unittest.main()
