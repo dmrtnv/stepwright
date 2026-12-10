@@ -401,5 +401,41 @@ class CliTest(HostCase):
         self.assertNotIn('retune pl', stdout.getvalue(), 'no pl peaks yet')
 
 
+    def status(self):
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
+            code = self.cli['main'](['status'])
+
+        return code, stdout.getvalue()
+
+    def test_status_prints_the_writes_per_kind_or_none_yet(self):
+        self.assertIn('\npeaks (30 days, host VmHWM per VM): none yet\nwrites (30 days, sampled runs per VM): none yet\n',
+                      self.status()[1], 'right after the peaks line')
+        state = self.base / 'state'
+        state.mkdir()
+        now = int(time.time())
+        (state / 'peaks.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in (
+            {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 512, 'started': 100},
+            {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 1024, 'started': 100},
+            {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 2048, 'started': 200},
+            {'at': now, 'name': 'pl-shop-b-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 1024, 'started': 150})))
+        self.assertIn('\nwrites (30 days, sampled runs per VM): pl 2 VMs, p95 3.0 max 3.0 GiB, total 4.0 GiB\n',
+                      self.status()[1])
+
+    def test_status_warns_when_vms_run_and_no_vm_process_is_found(self):
+        warning = 'blind: no VM process found, yet sbx lists 1 running: peaks and writes are not recorded\n'
+        self.vms([('pl-shop-a-01', 'running', 8192), ('pl-shop-b-01', 'stopped', 8192)])
+
+        with mock.patch.object(sbx_host, 'vms', wraps=sbx_host.vms) as listed:
+            code, output = self.status()
+
+        self.assertEqual(code, 0, 'a warning, never an error exit')
+        self.assertIn(warning + 'peaks (30 days', output, 'right before the peaks line')
+        self.assertEqual(listed.call_count, 1, 'one sbx ls per status')
+        self.shim(51, 1024, name='pl-shop-a-01')
+        self.assertNotIn('blind:', self.status()[1])
+        (self.base / 'proc/51/cmdline').write_bytes(b'')
+        self.vms([('pl-shop-b-01', 'stopped', 8192)])
+        self.assertNotIn('blind:', self.status()[1], 'no running VM, nothing to find')
+
 if __name__ == '__main__':
     unittest.main()

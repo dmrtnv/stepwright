@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """sbx-host: the box's sbx VMs, what they reserve, and whether one more fits (sbx_host.py beside this file).
-Usage: sbx-host status                 the unit's memory, every reservation, the budget and the peaks sampled so far
+Usage: sbx-host status                 the unit's memory, every reservation, the budget, and the peaks and disk writes
+                                       sampled so far
        sbx-host fits <kind> [<name>]   exit 0 when a VM of this kind (pl, ci) fits now, else 1; prints why either
                                        way (<name>: the VM about to start, never counted twice)
        sbx-host hold [--always] <kind> <name> -- <command>...
@@ -9,7 +10,8 @@ Usage: sbx-host status                 the unit's memory, every reservation, the
                                        on stderr, exit 75. --always: runs anyway (the CI lane), `sbx-host: over:
                                        <why>` on stderr when it is over.
                                        No sbx call may run (sbx.service down): exit 1, the command never runs
-       sbx-host sample                 appends each running VM's host peak to ~/.local/state/sbx-host/peaks.jsonl
+       sbx-host sample                 appends each running VM's host peak and disk writes so far to
+                                       ~/.local/state/sbx-host/peaks.jsonl
 """
 import os
 import subprocess
@@ -50,20 +52,30 @@ def status():
           f"{memory['avg60'] if memory['avg60'] is not None else '?'}% · shims {memory['inside']}/{memory['total']}")
     print(f"budget: {config['budget']} = {sbx_host.gib(budget) + ' GiB' if budget is not None else 'none (no cap)'} · "
           f"floor {config['floorGib']} GiB (host free {sbx_host.mem_available_gib():.1f})")
-    counted = sbx_host.reservations(config)
+    listed = sbx_host.vms()
+    counted = sbx_host.reservations(config, listed)
     print(f'reserved {sbx_host.gib(sum(mib for _, _, mib in counted))} GiB' + (':' if counted else ''))
 
     for name, kind, mib in counted:
         print(f'  {name}  {kind}  {sbx_host.gib(mib)}')
 
     for kind in ('pl', 'ci'):
-        ok, why = sbx_host.fits(kind, config=config)
+        ok, why = sbx_host.fits(kind, config=config, listed=listed, memory=memory)
         print(f"fits {kind} ({sbx_host.gib(config['reserve'][kind])} GiB): {'yes' if ok else 'no'}: {why}")
+
+    running = sum(vm['status'] == 'running' for vm in listed)
+
+    if running and memory['total'] == 0:
+        print(paint(33, f'blind: no VM process found, yet sbx lists {running} running: peaks and writes are not '
+                        'recorded'))
 
     found = sbx_host.peaks()
     print(f'peaks ({sbx_host.PEAK_DAYS} days, host VmHWM per VM): ' + (' · '.join(
         f'{kind} {len(values)} VMs, p95 {sbx_host.gib(sbx_host.p95(values))} max {sbx_host.gib(max(values))} GiB'
         for kind, values in sorted(found.items())) or 'none yet'))
+    print(f'writes ({sbx_host.PEAK_DAYS} days, sampled runs per VM): ' + (' · '.join(
+        f'{kind} {len(values)} VMs, p95 {sbx_host.gib(sbx_host.p95(values))} max {sbx_host.gib(max(values))} GiB, '
+        f'total {sbx_host.gib(sum(values))} GiB' for kind, values in sorted(sbx_host.writes().items())) or 'none yet'))
 
     for kind in ('pl', 'ci'):
         if found.get(kind):
