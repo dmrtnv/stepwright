@@ -60,7 +60,8 @@ class HostCase(unittest.TestCase):
     def config(self, **values):
         (self.base / 'config.json').write_text(json.dumps(values))
 
-    def shim(self, pid, hwm_kib, name=None, fd_target=None, cmdline=b'/usr/libexec/containerd-shim-nerdbox-v1\0-id\0x'):
+    def shim(self, pid, hwm_kib, name=None, fd_target=None, cmdline=b'/usr/libexec/containerd-shim-nerdbox-v1\0-id\0x',
+             written_bytes=None, started=None):
         entry = self.base / 'proc' / str(pid)
         (entry / 'fd').mkdir(parents=True)
         (entry / 'cmdline').write_bytes(cmdline)
@@ -76,6 +77,13 @@ class HostCase(unittest.TestCase):
 
         if fd_target:
             (entry / 'fd/3').symlink_to(fd_target)
+
+        if written_bytes is not None:
+            (entry / 'io').write_text(f'rchar: 1\nwchar: 1\nsyscr: 1\nsyscw: 1\nread_bytes: 0\n'
+                                      f'write_bytes: {written_bytes}\ncancelled_write_bytes: 0\n')
+
+        if started is not None:
+            (entry / 'stat').write_text(f'{pid} (docker-docklet) S' + ' 0' * 18 + f' {started} 0\n')
 
 
 class FitsTest(HostCase):
@@ -268,6 +276,45 @@ class SampleTest(HostCase):
         lines = [json.loads(line) for line in (state / 'peaks.jsonl').read_text().splitlines()]
         self.assertEqual(sorted((line['name'] or '', line['kind'], line['hwm_mib'], line['swap_mib']) for line in lines),
                          [('', 'ci', 5120, 2), ('', 'pl', 4096, 2), ('pl-shop-a-01', 'pl', 6144, 2)])
+
+    def test_sample_records_each_runs_writes_and_start_when_readable(self):
+        self.shim(41, 1024, name='pl-shop-a-01', written_bytes=3 * MIB + 5, started=500)
+        self.shim(42, 2048, name='pl-shop-b-01')
+        self.shim(43, 3072, name='pl-shop-c-01', started=600)
+        (self.base / 'proc/43/io').mkdir()
+        self.shim(44, 4096, name='pl-shop-d-01', written_bytes=MIB)
+        returned = sbx_host.sample()
+        lines = [json.loads(line) for line in (self.base / 'state/peaks.jsonl').read_text().splitlines()]
+        self.assertEqual(returned, lines)
+        by_name = {line['name']: line for line in lines}
+        self.assertEqual(sorted(by_name), ['pl-shop-a-01', 'pl-shop-b-01', 'pl-shop-c-01', 'pl-shop-d-01'])
+        self.assertEqual((by_name['pl-shop-a-01']['written_mib'], by_name['pl-shop-a-01']['started']), (3, 500))
+
+        for name, hwm_mib in (('pl-shop-b-01', 2), ('pl-shop-c-01', 3)):
+            self.assertNotIn('written_mib', by_name[name], 'no readable io: neither key')
+            self.assertNotIn('started', by_name[name], 'no readable io: neither key')
+            self.assertEqual(by_name[name]['hwm_mib'], hwm_mib, 'the peak is still recorded')
+
+        self.assertEqual(by_name['pl-shop-d-01']['written_mib'], 1)
+        self.assertNotIn('started', by_name['pl-shop-d-01'], 'an unreadable start leaves that key off')
+
+    def test_writes_sum_each_runs_highest_per_vm(self):
+        state = self.base / 'state'
+        state.mkdir()
+        now = int(time.time())
+        lines = [json.dumps(line) for line in (
+            {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 512, 'started': 100},
+            {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 1024, 'started': 100},
+            {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 2048, 'started': 200},
+            {'at': now, 'name': 'pl-shop-b-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 1024, 'started': 150},
+            {'at': now, 'name': None, 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 4096, 'started': 300},
+            {'at': now, 'name': 'pl-shop-c-01', 'kind': 'pl', 'hwm_mib': 1},
+            {'at': now, 'name': 'pl-shop-d-01', 'kind': 'pl', 'hwm_mib': 1, 'written_mib': 8192},
+            {'at': now - 31 * 86400, 'name': 'ci-1-1', 'kind': 'ci', 'hwm_mib': 1, 'written_mib': 1, 'started': 1})]
+        (state / 'peaks.jsonl').write_text('\n'.join(lines[:4] + ['not json'] + lines[4:]) + '\n')
+        self.assertEqual({kind: sorted(values) for kind, values in sbx_host.writes().items()}, {'pl': [1024, 3072]})
+        (state / 'peaks.jsonl').unlink()
+        self.assertEqual(sbx_host.writes(), {})
 
     def test_peaks_keep_each_vms_highest(self):
         state = self.base / 'state'

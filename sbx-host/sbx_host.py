@@ -411,19 +411,41 @@ def status_kib(entry, key):
     return 0
 
 
+def written_mib(entry):
+    """MiB the process and its reaped children dirtied for writing (write_bytes: data deleted before writeback counts
+    too, an upper bound), None when its io file is unreadable."""
+    try:
+        return int(field((entry / 'io').read_text(), 'write_bytes:')) // MIB
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def sample(now=None):
-    """Appends each VM shim's host peak (VmHWM) and swap to peaks.jsonl and drops lines older than PEAK_DAYS. Called at
-    the end of every stage and CI job, so each VM's last line is its lifetime peak. Returns the new lines."""
+    """Appends each VM shim's host peak (VmHWM), swap and disk writes so far to peaks.jsonl and drops lines older than
+    PEAK_DAYS. Called at the end of every stage and CI job, so each VM's last line is its lifetime peak. A line has
+    written_mib when the shim's io file is readable, and then started (its start, which tells the VM's runs apart)
+    when its start time is readable too. Returns the new lines."""
     now = time.time() if now is None else now
     lines = []
 
     for entry, _ in shims():
         try:
             name, vm_kind = shim_vm(entry)
-            lines.append({'at': int(now), 'name': name, 'kind': vm_kind, 'hwm_mib': status_kib(entry, 'VmHWM') // 1024,
-                          'swap_mib': status_kib(entry, 'VmSwap') // 1024})
+            line = {'at': int(now), 'name': name, 'kind': vm_kind, 'hwm_mib': status_kib(entry, 'VmHWM') // 1024,
+                    'swap_mib': status_kib(entry, 'VmSwap') // 1024}
         except (OSError, ValueError):
             continue
+
+        written = written_mib(entry)
+
+        if written is not None:
+            line['written_mib'] = written
+            started = process_start(int(entry.name))
+
+            if started is not None:
+                line['started'] = started
+
+        lines.append(line)
 
     path = STATE / 'peaks.jsonl'
     STATE.mkdir(parents=True, exist_ok=True)
@@ -442,14 +464,14 @@ def sample(now=None):
     return lines
 
 
-def peaks(days=PEAK_DAYS):
-    """{kind: [each VM's highest VmHWM, MiB]} over the last `days`."""
-    best = {}
-
+def recent(days):
+    """The named peaks.jsonl lines of the last `days`."""
     try:
         text = (STATE / 'peaks.jsonl').read_text()
     except OSError:
-        return {}
+        return []
+
+    found = []
 
     for line in text.splitlines():
         try:
@@ -458,12 +480,45 @@ def peaks(days=PEAK_DAYS):
             continue
 
         if (value.get('at') or 0) >= time.time() - days * 86400 and value.get('name'):
-            key = (value['kind'], value['name'])
-            best[key] = max(best.get(key, 0), value.get('hwm_mib') or 0)
+            found.append(value)
+
+    return found
+
+
+def peaks(days=PEAK_DAYS):
+    """{kind: [each VM's highest VmHWM, MiB]} over the last `days`."""
+    best = {}
+
+    for value in recent(days):
+        key = (value['kind'], value['name'])
+        best[key] = max(best.get(key, 0), value.get('hwm_mib') or 0)
 
     found = {}
 
     for (vm_kind, _), mib in best.items():
+        found.setdefault(vm_kind, []).append(mib)
+
+    return found
+
+
+def writes(days=PEAK_DAYS):
+    """{kind: [each VM's disk writes, MiB]} over the last `days`: per VM, the sum over its runs (name, started) of each
+    run's highest written_mib. Lines without both keys are skipped: their run cannot be told apart."""
+    best = {}
+
+    for value in recent(days):
+        if value.get('written_mib') is not None and value.get('started') is not None:
+            key = (value['kind'], value['name'], value['started'])
+            best[key] = max(best.get(key, 0), value['written_mib'])
+
+    per_vm = {}
+
+    for (vm_kind, name, _), mib in best.items():
+        per_vm[(vm_kind, name)] = per_vm.get((vm_kind, name), 0) + mib
+
+    found = {}
+
+    for (vm_kind, _), mib in per_vm.items():
         found.setdefault(vm_kind, []).append(mib)
 
     return found
