@@ -60,10 +60,10 @@ class HostCase(unittest.TestCase):
     def config(self, **values):
         (self.base / 'config.json').write_text(json.dumps(values))
 
-    def shim(self, pid, hwm_kib, name=None, fd_target=None):
+    def shim(self, pid, hwm_kib, name=None, fd_target=None, cmdline=b'/usr/libexec/containerd-shim-nerdbox-v1\0-id\0x'):
         entry = self.base / 'proc' / str(pid)
         (entry / 'fd').mkdir(parents=True)
-        (entry / 'cmdline').write_bytes(b'/usr/libexec/containerd-shim-nerdbox-v1\0-id\0x')
+        (entry / 'cmdline').write_bytes(cmdline)
         (entry / 'cgroup').write_text('0::/user.slice/sbx.service\n')
         (entry / 'status').write_text(f'Name:\tshim\nVmHWM:\t{hwm_kib} kB\nVmSwap:\t2048 kB\n')
         bundle = self.base / 'bundles' / str(pid)
@@ -243,6 +243,16 @@ class ReadingTest(HostCase):
                           memory['swap_fail']), (13 * GIB, int(16.5 * GIB), 2, 7, 0.25, 372))
         self.assertEqual((memory['inside'], memory['total']), (1, 2))
         self.assertIsNone(memory['peak'], 'unreadable is None, not 0')
+
+    def test_the_vm_process_is_found_by_its_program_name_under_either_name(self):
+        self.shim(31, 1024)
+        self.shim(32, 1024, cmdline=b'/usr/libexec/docker-docklet\0-namespace\0docker\0-id\0x')
+        self.shim(33, 1024, cmdline=b'/usr/libexec/docker-docklet\0-namespace\0docker\0-id\0y')
+        self.shim(34, 1024, cmdline=b'/bin/bash\0-c\0sbx-host status | grep containerd-shim-nerdbox-v1 docker-docklet')
+        self.shim(35, 1024, cmdline=b'')
+        self.assertEqual(sorted(entry.name for entry, _ in sbx_host.shims()), ['31', '32', '33'],
+                         'a process that only mentions a name in its arguments is not a VM')
+        self.assertEqual(sbx_host.reading()['total'], 3)
 
 
 class SampleTest(HostCase):

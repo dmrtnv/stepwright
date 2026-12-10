@@ -6,6 +6,14 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (no stage kit or `STAGES` change).
+
+### Fixed
+
+- `sbx-host` finds the VM processes again under sbx's new name, `docker-docklet`, and the old one. `shims n/n` in
+  `sbx-host status` and `pipeline status -v` counts them, and the peak samples fill again. A process that only
+  mentions the name in its arguments, such as a shell running `grep`, no longer counts as a VM.
+
 ## v0.19 - 2026-12-09
 
 **Rerun the gate:** no (no stage kit or `STAGES` change).

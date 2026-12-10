@@ -20,7 +20,9 @@ STATE = HOME / '.local/state/sbx-host'  # peaks.jsonl, pending/<name> (claim), l
 PIPELINE_SHARE = HOME / '.local/share/pipeline'  # stage VMs hold an fd in here (their clone): the kind's fallback
 CGROUP_ROOT = Path('/sys/fs/cgroup')
 PROC = Path('/proc')
-SHIM = b'containerd-shim-nerdbox-v1'  # one per running VM; its cwd is the VM's bundle (config.json names the VM)
+# The program run once per running VM: docker-docklet (seen with sbx 0.55.2 and 0.56.0), containerd-shim-nerdbox-v1
+# before. Its cwd is the VM's bundle (config.json names the VM).
+SHIMS = (b'docker-docklet', b'containerd-shim-nerdbox-v1')
 CI_LANE_UNIT = 'ci-runner@1.service'  # its slot always takes a job, so its VM's reserve is kept free while it waits
 # A VM's host memory past its allotment. Memory the guest frees goes back to the host (libkrun free page reporting:
 # a shim at HWM 6.0 GiB held 1.9 anon, 2026-10-26); the host peak is mostly the guest's page cache. CI VMs peaked 0.1-0.9
@@ -149,12 +151,13 @@ def field(text, key):
 
 
 def shims():
-    """[(pid directory, cgroup path)] of every VM shim on the host."""
+    """[(pid directory, cgroup path)] of every VM shim on the host, matched by program name (the basename of
+    the first argument)."""
     found = []
 
     for entry in PROC.iterdir() if PROC.is_dir() else ():
         try:
-            if entry.name.isdigit() and SHIM in (entry / 'cmdline').read_bytes():
+            if entry.name.isdigit() and os.path.basename((entry / 'cmdline').read_bytes().split(b'\0', 1)[0]) in SHIMS:
                 found.append((entry, (entry / 'cgroup').read_text().strip().rpartition(':')[2]))
         except OSError:
             continue
