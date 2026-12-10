@@ -6,6 +6,25 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (no stage kit or `STAGES` change).
+
+### Added
+
+- `sbx-host status` has a writes line after the peaks line: per VM kind, the VM count, p95, max and total of what
+  each VM wrote to disk over 30 days, summed over its sampled runs, or `none yet`. Each `peaks.jsonl` line gains
+  `written_mib` (the VM process's `write_bytes`, an upper bound) and `started` when they can be read.
+- `sbx-host status` warns in yellow when `sbx ls` lists a running VM and no VM process is found:
+  `blind: no VM process found, yet sbx lists N running: peaks and writes are not recorded`. The exit code is
+  unchanged.
+
+### Fixed
+
+- `sbx-host` finds the VM processes again under sbx's new name, `docker-docklet`, and the old one. `shims n/n` in
+  `sbx-host status` and `pipeline status -v` counts them, and the peak samples fill again. A process that only
+  mentions the name in its arguments, such as a shell running `grep`, no longer counts as a VM.
+- One unreadable line in `peaks.jsonl` no longer wipes the whole file at the next sample,
+  and a line that is not a JSON object no longer crashes `sbx-host status`. Such a line is skipped and dropped alone.
+
 ## v0.19 - 2026-12-09
 
 **Rerun the gate:** no (no stage kit or `STAGES` change).

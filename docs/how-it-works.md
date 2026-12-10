@@ -6,6 +6,8 @@ to recover. What to do when a step stops: [Troubleshooting](troubleshooting.md).
 ## How it works
 
 Sandbox facts: [sandbox/README.md](../sandbox/README.md). What every sbx VM on the box reserves: `sbx-host status`.
+It also shows each VM kind's sampled memory peaks and disk writes over 30 days, and warns when VMs run but no VM
+process is found to sample.
 
 ```
 you: /pipeline-feature <name>     → <repo>/.claude/plans/<name>/ with 00-overview.md + NN-slug/brief.md per PR
