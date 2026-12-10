@@ -298,6 +298,17 @@ class SampleTest(HostCase):
         self.assertEqual(by_name['pl-shop-d-01']['written_mib'], 1)
         self.assertNotIn('started', by_name['pl-shop-d-01'], 'an unreadable start leaves that key off')
 
+    def test_a_bad_line_is_dropped_alone_and_never_stops_a_reader(self):
+        state = self.base / 'state'
+        state.mkdir()
+        now = int(time.time())
+        good = {'at': now, 'name': 'pl-shop-a-01', 'kind': 'pl', 'hwm_mib': 2048, 'written_mib': 5, 'started': 100}
+        (state / 'peaks.jsonl').write_text(json.dumps(good) + '\n{"at": 1\n[1]\n"text"\n')
+        self.assertEqual(sbx_host.writes(), {'pl': [5]}, 'readers skip lines that are not objects')
+        self.assertEqual(sbx_host.peaks(), {'pl': [2048]})
+        sbx_host.sample()
+        self.assertEqual((state / 'peaks.jsonl').read_text(), json.dumps(good) + '\n', 'only the bad lines go')
+
     def test_writes_sum_each_runs_highest_per_vm(self):
         state = self.base / 'state'
         state.mkdir()

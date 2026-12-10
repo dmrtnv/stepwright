@@ -451,11 +451,7 @@ def sample(now=None):
     STATE.mkdir(parents=True, exist_ok=True)
 
     with lock():
-        try:
-            kept = [line for line in path.read_text().splitlines()
-                    if (json.loads(line).get('at') or 0) >= now - PEAK_DAYS * 86400]
-        except (OSError, ValueError):
-            kept = []
+        kept = [json.dumps(value) for value in samples() if (value.get('at') or 0) >= now - PEAK_DAYS * 86400]
 
         temporary = path.with_name('peaks.jsonl.tmp')
         temporary.write_text(''.join(line + '\n' for line in kept + [json.dumps(line) for line in lines]))
@@ -464,8 +460,8 @@ def sample(now=None):
     return lines
 
 
-def recent(days):
-    """The named peaks.jsonl lines of the last `days`."""
+def samples():
+    """Every peaks.jsonl line that is a JSON object. Any other line is skipped on its own."""
     try:
         text = (STATE / 'peaks.jsonl').read_text()
     except OSError:
@@ -479,10 +475,15 @@ def recent(days):
         except ValueError:
             continue
 
-        if (value.get('at') or 0) >= time.time() - days * 86400 and value.get('name'):
+        if isinstance(value, dict):
             found.append(value)
 
     return found
+
+
+def recent(days):
+    """The named peaks.jsonl lines of the last `days`."""
+    return [value for value in samples() if (value.get('at') or 0) >= time.time() - days * 86400 and value.get('name')]
 
 
 def peaks(days=PEAK_DAYS):
