@@ -789,10 +789,11 @@ def memory_source(repo):
     return project_memory(adapter.checkout(repo))
 
 
-def sync_ref(state, context):
+def sync_ref(state, context, label):
     """Quiesces the VM (no stray process may move the branch afterwards), then fetches the branch to the host ref.
-    First the VMs' host peaks are sampled: the stage's VM is at its highest now (sbx_host.sample)."""
-    sample_peaks()
+    First the VMs' host peaks are sampled: the stage's VM is at its highest now (sbx_host.sample). `label` names
+    the VM run in its disk line."""
+    sample_peaks(context['name'], label)
     backend.quiesce(context['name'])
     sha = backend.fetch_branch(context['name'], context['clone'], state['branch'], context['ref'],
                                context['origin_base'])
@@ -800,11 +801,22 @@ def sync_ref(state, context):
     return sha
 
 
-def sample_peaks():
+def sample_peaks(name, label):
+    """Samples the VMs' host peaks and prints what VM `name` has written to disk in this run."""
     try:
-        sbx_host.sample()
+        lines = sbx_host.sample()
     except (OSError, ValueError) as error:
         print(f'sampling VM peaks failed: {error}', file=sys.stderr)
+        lines = []
+
+    print(f'  disk {name} {label}: {disk_written(lines, name)}', flush=True)
+
+
+def disk_written(lines, name):
+    """VM `name`'s disk writes in decimal MB, from the sampled lines."""
+    written = next((line['written_mib'] for line in lines if line.get('name') == name and 'written_mib' in line), None)
+
+    return 'not read' if written is None else f'{written * sbx_host.MIB / 1e6:.0f} MB written'
 
 
 def append_log(state, suffix, text):
@@ -1701,7 +1713,7 @@ def after_stage(state, stage_key, context):
 
     with signals_ignored():
         try:
-            sync_ref(state, context)
+            sync_ref(state, context, stage_key)
         except backend.SandboxMissing:
             return
         except backend.BackendError as error:
@@ -2003,7 +2015,7 @@ def gate_checks(state, context):
 
     tip = backend.exec(context['name'], ['git', 'rev-parse', '--verify', '--quiet', f"refs/heads/{state['branch']}"],
                        workdir=context['workspace']).stdout.strip()
-    fetched = sync_ref(state, context)
+    fetched = sync_ref(state, context, 'gates')
     context['head'] = fetched
 
     if tip != fetched:
@@ -2614,7 +2626,7 @@ def sync_with_main(state, context, fixer_key, fixer_prompt):
             retire_result(state, fixer_key)
             run_stage(state, fixer_key, context, fixer_prompt)
         else:
-            sync_ref(state, context)
+            sync_ref(state, context, 'rebase')
 
         if merge_base(context) != tip:
             pause(state, f"{fixer_key} finished without rebasing onto origin/{context['base']} (backup {backup})",

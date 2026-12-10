@@ -2180,6 +2180,91 @@ class RunnerTest(RunnerCase):
         self.assertEqual([line for line in self.output.splitlines() if 'traffic' in line],
                          [f'  traffic {SANDBOX} setup: 540.0 MB down, 3.0 MB up'])
 
+    def fake_vm(self, pid, name=None, written_bytes=None):
+        """A VM shim in the fake /proc: its bundle's hostname is `name`, its io file has `written_bytes`."""
+        entry = self.fixture.base / 'proc' / str(pid)
+        entry.mkdir(parents=True)
+        (entry / 'cmdline').write_bytes(b'/usr/libexec/docker-docklet\0-id\0x')
+        (entry / 'cgroup').write_text('0::/user.slice/sbx.service\n')
+        (entry / 'status').write_text('Name:\tshim\nVmHWM:\t1048576 kB\nVmSwap:\t2048 kB\n')
+        bundle = self.fixture.base / 'bundles' / str(pid)
+        bundle.mkdir(parents=True)
+
+        if name:
+            (bundle / 'config.json').write_text(json.dumps({'hostname': name}))
+
+        (entry / 'cwd').symlink_to(bundle)
+
+        if written_bytes is not None:
+            (entry / 'io').write_text(f'rchar: 1\nwchar: 1\nread_bytes: 0\nwrite_bytes: {written_bytes}\n'
+                                      'cancelled_write_bytes: 0\n')
+
+    def three_vms(self):
+        """This VM wrote 1000 MiB; another VM and an unnamed shim wrote other figures."""
+        self.fake_vm(101, None, 5 * 2**20)
+        self.fake_vm(102, 'pl-shop-other-01', 7 * 2**20)
+        self.fake_vm(103, SANDBOX, 1000 * 2**20)
+
+    def disk_lines(self):
+        return [line for line in self.output.splitlines() if line.startswith('  disk ')]
+
+    def test_the_disk_figure_is_this_vms_line_in_decimal_mb(self):
+        lines = [{'name': None, 'written_mib': 5}, {'name': 'pl-shop-other-01', 'written_mib': 7}, {'name': SANDBOX},
+                 {'name': SANDBOX, 'written_mib': 1000}]
+        self.assertEqual(core.disk_written(lines, SANDBOX), '1049 MB written')
+        self.assertEqual(core.disk_written([], SANDBOX), 'not read')
+        self.assertEqual(core.disk_written(lines[1:2], SANDBOX), 'not read')
+        self.assertEqual(core.disk_written(lines[:3], SANDBOX), 'not read')
+
+    def test_a_stage_prints_what_its_vm_wrote_to_disk(self):
+        self.happy_path()
+        self.three_vms()
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.disk_lines(), [f'  disk {SANDBOX} plan: 1049 MB written'])
+
+    def test_a_gate_run_prints_its_own_disk_line(self):
+        self.happy_path()
+        self.three_vms()
+        self.main(FEATURE, '--until', 'implement')
+        lines = self.disk_lines()
+        implement = lines.index(f'  disk {SANDBOX} implement: 1049 MB written')
+        self.assertIn(f'  disk {SANDBOX} gates: 1049 MB written', lines[implement + 1:])
+
+    def test_a_gate_run_whose_disk_sample_fails_prints_not_read_and_goes_on(self):
+        self.happy_path()
+        self.three_vms()
+
+        with mock.patch.object(core.sbx_host, 'sample', side_effect=OSError('disk full')):
+            self.main(FEATURE, '--until', 'implement')
+
+        self.assertIn(f'  disk {SANDBOX} gates: not read\n', self.output)
+        self.assertEqual(self.state()['stage'], 'rebase', self.state()['reason'])
+
+    def test_a_failed_disk_sample_prints_not_read_and_the_stage_goes_on(self):
+        self.happy_path()
+        self.three_vms()
+
+        with mock.patch.object(core.sbx_host, 'sample', side_effect=OSError('disk full')):
+            self.main(FEATURE, '--until', 'plan')
+
+        self.assertIn(f'  disk {SANDBOX} plan: not read\n', self.output)
+        self.assertIn('sampling VM peaks failed: disk full', self.errors)
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_vm_without_a_disk_counter_prints_not_read(self):
+        self.happy_path()
+        self.fake_vm(103, SANDBOX)
+        self.main(FEATURE, '--until', 'plan')
+        self.assertIn(f'  disk {SANDBOX} plan: not read\n', self.output)
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_vm_with_no_sampled_disk_line_prints_not_read(self):
+        self.happy_path()
+        self.fake_vm(102, 'pl-shop-other-01', 7 * 2**20)
+        self.main(FEATURE, '--until', 'plan')
+        self.assertIn(f'  disk {SANDBOX} plan: not read\n', self.output)
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
     def test_a_setup_whose_bytes_cannot_be_read_still_runs_the_stage(self):
         self.happy_path()
 
@@ -2380,6 +2465,11 @@ class RunnerTest(RunnerCase):
         self.assertTrue(git(self.fixture.clone, 'rev-parse', '--verify', backup))
         self.assertIn(f'rebased onto origin/main (backup {backup})', self.state()['notes'])
         self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 2, 'setup runs again after a rebase')
+
+    def test_a_clean_rebase_prints_its_own_disk_line(self):
+        self.happy_path(**{'thing-01-implement': [{'run': IMPLEMENT['run'] + [move_main('more', 'other.txt')]}]})
+        self.main(FEATURE)
+        self.assertIn(f'  disk {SANDBOX} rebase: not read\n', self.output)
 
     def test_a_tag_named_like_the_base_does_not_stall_the_rebase(self):
         git(self.fixture.main, 'tag', 'main')
