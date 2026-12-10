@@ -2220,7 +2220,10 @@ class RunnerTest(RunnerCase):
         self.happy_path()
         self.three_vms()
         self.main(FEATURE, '--until', 'plan')
-        self.assertEqual(self.disk_lines(), [f'  disk {SANDBOX} plan: 1049 MB written'])
+        self.assertEqual(self.disk_lines(), [f'  disk {SANDBOX} setup: 1049 MB written',
+                                             f'  disk {SANDBOX} plan: 1049 MB written'])
+        self.assertIn(f'  traffic {SANDBOX} setup: 540.0 MB down, 3.0 MB up\n  disk {SANDBOX} setup: 1049 MB written\n',
+                      self.output)
 
     def test_a_gate_run_prints_its_own_disk_line(self):
         self.happy_path()
@@ -2469,7 +2472,8 @@ class RunnerTest(RunnerCase):
     def test_a_clean_rebase_prints_its_own_disk_line(self):
         self.happy_path(**{'thing-01-implement': [{'run': IMPLEMENT['run'] + [move_main('more', 'other.txt')]}]})
         self.main(FEATURE)
-        self.assertIn(f'  disk {SANDBOX} rebase: not read\n', self.output)
+        rebase = self.output.index(f'  disk {SANDBOX} rebase: not read\n')
+        self.assertIn(f'  disk {SANDBOX} setup: not read\n', self.output[rebase:])
 
     def test_a_tag_named_like_the_base_does_not_stall_the_rebase(self):
         git(self.fixture.main, 'tag', 'main')

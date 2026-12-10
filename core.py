@@ -1057,6 +1057,7 @@ def run_setup(state, context):
                                             config['setupEgress'], lambda text: append_log(state, 'setup', text),
                                             env={'PIPELINE_CACHE': backend.cache_dir(context['name'])} if cached else None)
     print(f"  traffic {context['name']} setup: {setup_traffic(before, backend.traffic(context['name']))}", flush=True)
+    sample_peaks(context['name'], 'setup')
     log = f".pipeline/{state['id']}-setup.log"
 
     if seal_failures:

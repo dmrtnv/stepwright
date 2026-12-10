@@ -16,6 +16,9 @@ What changed for you in each release, newest first. Each release says whether to
 - `sbx-host status` warns in yellow when `sbx ls` lists a running VM and no VM process is found:
   `blind: no VM process found, yet sbx lists N running: peaks and writes are not recorded`. The exit code is
   unchanged.
+- A pipeline run prints what each VM run wrote to disk, after each stage, gate run, clean rebase and setup:
+  `disk <vm> <label>: N MB written`, or `not read`. The setup line comes right after the traffic line, so a stage's
+  own writes are its line minus the setup line before it.
 
 ### Fixed
 
