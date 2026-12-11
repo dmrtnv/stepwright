@@ -17,8 +17,9 @@ What changed for you in each release, newest first. Each release says whether to
   `blind: no VM process found, yet sbx lists N running: peaks and writes are not recorded`. The exit code is
   unchanged.
 - A pipeline run prints what each VM run wrote to disk, after each stage, gate run, clean rebase and setup:
-  `disk <vm> <label>: N MB written`, or `not read`. The setup line comes right after the traffic line, so a stage's
-  own writes are its line minus the setup line before it.
+  `disk <vm> <label>: N MB written`, or `not read`. The VM stops after each of these, so each line covers one VM run.
+  A setup runs inside the next VM run, so only the line right after a `setup` line holds that setup too: subtract
+  the setup line from that one line. Every other line is that run's own writes.
 
 ### Fixed
 

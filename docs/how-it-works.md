@@ -460,10 +460,12 @@ Tick then polls each done step's PR:
   before and after the setup commands; `not read` when the VM did not answer.
 - what a VM run wrote to disk: one line after each stage, gate run, clean rebase and setup, in the same output,
   `disk <vm> <label>: <n> MB written`. The label is the stage key (such as `plan` or `review-1`), `gates`, `rebase`
-  or `setup`. The figure is the VM process's `write_bytes` since the VM started, read in the peak sample before each
-  stop, so it covers the whole VM run so far: a stage's own writes are its line minus the `setup` line printed before
-  it in the same run. On a step's first run that setup line also holds the sandbox create and the cache copy. `not
-  read` when the sample failed or had no disk figure for this VM.
+  or `setup`. The figure is the VM process's `write_bytes` since the VM started. The VM stops after each stage, gate
+  run and clean rebase, and the line is read in the peak sample just before that stop, so each line covers one VM
+  run. The `setup` line is a sample taken right after the setup commands, in the middle of a VM run. That run's next
+  line holds the setup too: subtract the `setup` line from that one line only. Every other line is its run's own
+  writes. On a step's first run the `setup` line also holds the sandbox create and the cache copy. `not read` when
+  the sample failed or had no disk figure for this VM.
 - old logs: after `pipeline gc` an old stage, gate or setup log of a merged step is the log's name plus `.xz`, with
   tokens shown as `…`. Read it with `xzcat`, e.g. `xzcat <log>.xz | tail -n 1 | jq .structured_output` for a stage log.
   `pipeline log` and `show` read raw logs only.
