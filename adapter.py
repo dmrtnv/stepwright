@@ -23,7 +23,7 @@ FEATURE_NAME = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 STEP_DIR = re.compile(r'^(\d{2})-([a-z0-9][a-z0-9-]*)$')
 
 REQUIRED = ('base', 'setup', 'setupEgress', 'checkFast', 'protected', 'ci')
-OPTIONAL = ('gateConfig', 'dependencyFields', 'migrations', 'github')
+OPTIONAL = ('gateConfig', 'dependencyFields', 'migrations', 'github', 'cache')
 MIGRATION_KEYS = ('dir', 'journal', 'generate')
 DEFAULT_ADMISSION = {'slots': 2, 'weeklyMax': 80, 'fiveHourMax': 70}
 # claude: 'host' follows the host's Claude Code, '2.1.286' pins one; build: 'auto' (the runner builds a missing one
@@ -426,6 +426,12 @@ def validate(repo, config):
         raise AdapterError(f'{where}: github is {{"protected": [branches]}}')
 
     strings('github.protected', github.setdefault('protected', []))
+    cache = config.setdefault('cache', {})
+
+    if not isinstance(cache, dict) or not all(file and '/' not in file and isinstance(command, str) and command
+                                              for file, command in cache.items()):
+        raise AdapterError(f'{where}: cache is {{"<file name>": "<command>"}}: a file name without "/", '
+                           'a non-empty command')
 
     return config
 
