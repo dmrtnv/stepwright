@@ -26,9 +26,10 @@ pipeline template build                        # the target template (config.jso
   `anthropic.com`/`claude.ai`/`claude.com` is denied per sandbox right after `sbx create`.
 - Setup phase (runner's commands): per-sandbox allow of `setupEgress` from `pipeline.json`, removed before any
   agent stage (`sbx policy rm network --sandbox <name> --resource <host>`; takes effect live).
-- Download cache: a new sandbox gets the box's cache for its repo by `sbx cp`, once, right after its egress is
-  locked (docs/how-it-works.md "Download cache"). A copy, never a mount: no host folder stays visible in the VM and
-  no new network path opens. `sbx cp` moved 790 MB in 3 s (sbx 0.55.0).
+- Download cache: a new sandbox gets the box's cache for its repo once, right after its egress is locked
+  (docs/how-it-works.md "Download cache"): by `sbx cp`, or on the stdin of `sbx exec -i` with the repo's `cache`
+  key. Never a mount: no host folder stays visible in the VM and no new network path opens. `sbx cp` moved 790 MB
+  in 3 s (sbx 0.55.0).
 
 ## Known sbx facts
 
@@ -48,6 +49,9 @@ From the docs and issues (2026-09-29, sbx 0.46.0):
 - sbx 0.51.0 (`sbx create --help` and a failed run, 2026-11-04): `create` mounts a shared skills store read-only over
   the agent's `~/.claude/skills` by default (`--skills readonly`, or the `skills.defaultMode` setting), so removing
   that dir fails with "Device or resource busy". The runner passes `--skills off` because it builds that dir itself.
+- sbx 0.56.0: a VM refuses to start when a host folder mounted into it is gone.
+- sbx 0.56.0: an `sbx exec -i` command that stops reading stdin early makes `sbx exec` exit 125 ("connection reset
+  by peer") ⇒ the runner drains what a cache command leaves unread.
 - Claude login is a global host-side sbx secret; the VM only holds `…proxy-managed` placeholders, and the proxy swaps
   any Anthropic key for yours. Kit writes `settings.json` with `bypassPermissions` ⇒ the runner replaces it.
 - Docker Hub layers come from `production.cloudfront.docker.com`; the auto-start banner goes to stderr.
