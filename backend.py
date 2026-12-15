@@ -114,8 +114,8 @@ def sbx_env():
 def run(argv, timeout=120, stdin=None, check=False):
     try:
         result = subprocess.run([str(argument) for argument in argv], capture_output=True, text=True, errors='replace',
-                                timeout=timeout, env=sbx_env(), input=stdin,
-                                stdin=None if stdin is not None else subprocess.DEVNULL)
+                                timeout=timeout, env=sbx_env(),
+                                stdin=stdin if stdin is not None else subprocess.DEVNULL)
     except subprocess.TimeoutExpired as error:
         output = error.stdout.decode(errors='replace') if isinstance(error.stdout, bytes) else (error.stdout or '')
         result = subprocess.CompletedProcess(argv, 124, output, f'timeout after {timeout}s')
@@ -353,6 +353,30 @@ def copy_in(name, host_path, vm_dir, timeout=600):
         raise BackendError(f'{name}: preparing {target}: {prepared.stderr.strip()[-300:]}')
 
     sbx('cp', '-L', str(host_path), f'{name}:{vm_dir.rstrip("/")}/', timeout=timeout, check=True)
+
+
+def cache_command(command):
+    """The command in a subshell, then the rest of stdin drained: a reader that stops early would make `sbx exec -i`
+    exit 125. The command's own exit code is kept. Newlines, so a trailing comment cannot swallow the `)`."""
+    return f'(\n{command}\n)\ncode=$?; cat >/dev/null; exit $code'
+
+
+def stream_in(name, host_path, command, workdir, log, timeout=600):
+    """Hands a host file to a command's stdin in the VM (`sbx exec -i`); nothing is copied onto its disk."""
+    file = Path(host_path).name
+
+    try:
+        with open(host_path, 'rb') as handle:
+            result = exec(name, ['bash', '-c', cache_command(command)], workdir=workdir, timeout=timeout,
+                          stdin=handle)
+    except OSError as error:
+        raise BackendError(f'{file}: {error}') from None
+
+    log(f'cache {file}: {command} → exit {result.returncode}\n{result.stdout}{result.stderr}')
+
+    if result.returncode != 0:
+        raise BackendError(f'the command for {file} exited {result.returncode}: '
+                           f'{(result.stdout + result.stderr).strip()[-300:]}')
 
 
 def cache_files(repo):
