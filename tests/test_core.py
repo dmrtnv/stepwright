@@ -2351,7 +2351,7 @@ class RunnerTest(RunnerCase):
         self.assertEqual(self.cache_copies(), [])
         self.assertEqual(self.setup_environments(), [None])
         self.assertEqual(len(self.state()['notes']), 1, self.state()['notes'])
-        self.assertIn(f'the download cache was not copied into {SANDBOX}, setup downloads instead: ',
+        self.assertIn(f'the download cache was not handed to {SANDBOX}, setup downloads instead: ',
                       self.state()['notes'][0])
         self.assertIn('does not point at a folder inside', self.state()['notes'][0])
         self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
@@ -2375,9 +2375,154 @@ class RunnerTest(RunnerCase):
         self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 1)
         self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
         self.assertEqual(len(self.state()['notes']), 1, self.state()['notes'])
-        self.assertIn(f'the download cache was not copied into {SANDBOX}, setup downloads instead: ',
+        self.assertIn(f'the download cache was not handed to {SANDBOX}, setup downloads instead: ',
                       self.state()['notes'][0])
         self.assertIn('connection reset by peer', self.state()['notes'][0])
+
+    def cache_key(self, commands):
+        git(self.fixture.other, 'pull', '-q')
+        write(self.fixture.other / '.claude/pipeline.json', json.dumps(dict(PIPELINE_JSON, cache=commands), indent=2))
+        git(self.fixture.other, 'add', '-A')
+        git(self.fixture.other, 'commit', '-qm', 'chore: name the box cache files')
+        git(self.fixture.other, 'push', '-q', 'origin', 'main')
+
+    def streams(self):
+        return [call for call in self.sbx_calls() if call[:2] == ['exec', '-i']]
+
+    def setup_log(self):
+        return (core.state_dir(REPO, FEATURE) / f"{self.state()['id']}-setup.log").read_text()
+
+    def test_a_named_box_cache_file_reaches_its_command_once(self):
+        self.happy_path()
+        fill = self.box_cache()
+        content = bytes(range(256)) * 64
+        (fill / 'deps.tar').write_bytes(content)
+        self.cache_key({'deps.tar': 'mkdir -p node_modules && cat > node_modules/got.tar'})
+        self.main(FEATURE, '--until', 'plan')
+        workspace = Path(backend.WORKSPACE_TEMPLATE.format(name=SANDBOX))
+        self.assertEqual((workspace / 'node_modules/got.tar').read_bytes(), content)
+        self.assertEqual(len(self.streams()), 1)
+        self.assertEqual(self.cache_copies(), [])
+        self.assertEqual(self.setup_environments(), [None])
+        self.assertEqual(self.state()['notes'], [])
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_a_box_cache_command_runs_in_the_clone_before_setup_and_is_logged(self):
+        self.happy_path()
+        self.box_cache()
+        command = 'echo "received $(wc -c)"'
+        self.cache_key({'deps.tar': command})
+        self.main(FEATURE, '--until', 'plan')
+        calls = self.sbx_calls()
+        stream = self.streams()[0]
+        self.assertEqual(stream[stream.index('-w') + 1], backend.WORKSPACE_TEMPLATE.format(name=SANDBOX))
+        prefixes = [call[:2] for call in calls]
+        self.assertLess(len(prefixes) - 1 - prefixes[::-1].index(['policy', 'deny']), calls.index(stream),
+                        'a cache command runs only after the egress lock')
+        self.assertLess(calls.index(stream), prefixes.index(['policy', 'allow']))
+        self.assertIn(f'cache deps.tar: {command} → exit 0\nreceived 4\n', self.setup_log())
+
+    def test_a_failed_box_cache_command_leaves_a_note_and_the_next_file_still_goes(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'images.tar': 'echo broken >&2; exit 3', 'deps.tar': 'cat >/dev/null'})
+        self.main(FEATURE, '--until', 'plan')
+        notes = self.state()['notes']
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn(f'the download cache was not handed to {SANDBOX}, setup downloads instead: ', notes[0])
+        self.assertIn('the command for images.tar exited 3: broken', notes[0])
+        self.assertEqual([call[-1] for call in self.streams()], [backend.cache_command('echo broken >&2; exit 3'),
+                                                                 backend.cache_command('cat >/dev/null')])
+        self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 1)
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+
+    def test_box_cache_files_go_in_the_key_s_order_not_the_folder_s(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'images.tar': 'echo images', 'deps.tar': 'echo deps'})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual([call[-1] for call in self.streams()],
+                         [backend.cache_command('echo images'), backend.cache_command('echo deps')])
+
+    def test_a_box_cache_command_that_reads_nothing_ends_with_its_own_code(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'deps.tar': 'exit 3 # reads nothing'})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.streams()[0][-1], '(\nexit 3 # reads nothing\n)\ncode=$?; cat >/dev/null; exit $code')
+        self.assertIn('the command for deps.tar exited 3', self.state()['notes'][0])
+
+    def test_a_box_cache_file_that_cannot_be_opened_leaves_a_note(self):
+        self.happy_path()
+        gone = self.fixture.base / 'gone.tar'
+        self.cache_key({'gone.tar': 'cat >/dev/null'})
+
+        with mock.patch.object(backend, 'cache_files', return_value=([gone], None)):
+            self.main(FEATURE, '--until', 'plan')
+
+        notes = self.state()['notes']
+        self.assertEqual(self.streams(), [])
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn(f'the download cache was not handed to {SANDBOX}, setup downloads instead: gone.tar: ', notes[0])
+        self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 1)
+
+    def test_a_name_the_box_cache_does_not_hold_does_nothing(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'missing.tar': 'cat >/dev/null'})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.streams(), [])
+        self.assertEqual(self.state()['notes'], [])
+        self.assertEqual(self.setup_environments(), [None])
+
+    def test_a_box_cache_file_the_key_does_not_name_is_not_handed_over(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'deps.tar': 'cat >/dev/null'})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(len(self.streams()), 1)
+        self.assertEqual(self.cache_copies(), [])
+        self.assertFalse(any('images.tar' in ' '.join(call) or 'linked' in ' '.join(call) for call in self.sbx_calls()))
+
+    def test_a_setup_retry_does_not_stream_the_box_cache_again(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'deps.tar': 'cat >/dev/null'})
+        self.pnpm({'install --frozen-lockfile': [{'code': 1, 'output': 'ERR_PNPM_OUTDATED_LOCKFILE'}]})
+        self.main(FEATURE, '--until', 'plan')
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
+        self.assertEqual(len(self.streams()), 1)
+        self.assertEqual(self.setup_environments(), [None, None])
+
+    def test_a_refused_box_cache_is_not_streamed(self):
+        self.happy_path()
+        self.box_cache(mode=0o775)
+        self.cache_key({'deps.tar': 'cat >/dev/null'})
+        self.main(FEATURE, '--until', 'plan')
+        notes = self.state()['notes']
+        self.assertEqual(self.streams(), [])
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn(f'the download cache was not handed to {SANDBOX}, setup downloads instead: ', notes[0])
+        self.assertIn('must be yours', notes[0])
+
+    def test_the_cache_key_without_a_box_cache_makes_no_stream(self):
+        self.happy_path()
+        self.cache_key({'deps.tar': 'cat >/dev/null'})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.streams(), [])
+        self.assertEqual(self.state()['notes'], [])
+        self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 1)
+
+    def test_an_empty_cache_key_copies_the_box_cache_as_before(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual(self.cache_copies(), ['deps.tar', 'images.tar'])
+        self.assertEqual(self.setup_environments(), [f'PIPELINE_CACHE={backend.cache_dir(SANDBOX)}'])
+        self.assertFalse(any(call[:1] == ['exec'] and '-i' in call for call in self.sbx_calls()))
+        self.assertEqual(self.state()['notes'], [])
 
     def test_a_failed_sandbox_create_retries_three_times_then_pauses(self):
         with mock.patch.dict(os.environ, {'FAKE_SBX_CREATE_FAIL': '1'}):

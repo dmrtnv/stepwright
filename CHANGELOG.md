@@ -6,6 +6,20 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (no stage kit or `STAGES` change).
+
+### Added
+
+- An optional `cache` key in `.claude/pipeline.json`, `{"<file name>": "<command>"}`. Each named file of the box's
+  download cache goes to its command's stdin once, when a sandbox is created, through `sbx exec -i`. Nothing is
+  copied onto the sandbox's disk, and setup gets no `PIPELINE_CACHE`. Each command is in the setup log. Update
+  before you add it to a repo: an older pipeline refuses the key. Without the key the cache is copied as before.
+
+### Changed
+
+- The note for a download cache that did not arrive now reads `the download cache was not handed to <vm>, setup
+  downloads instead: …`, with or without the key.
+
 ## v0.20 - 2026-12-11
 
 **Rerun the gate:** no (no stage kit or `STAGES` change).

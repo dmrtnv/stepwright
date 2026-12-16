@@ -340,7 +340,7 @@ systemctl --user enable --now pipeline-upkeep.timer
 ### 8.3 Reuse downloads in new sandboxes (optional)
 
 Every new sandbox downloads the repo's packages again. This saves them once on the host, for a pnpm project; the
-pipeline copies them into each new sandbox. Run it again when the lockfile changes.
+pipeline hands them to each new sandbox. Run it again when the lockfile changes.
 
 ```bash
 REPO=<owner>/<repo>
@@ -359,8 +359,9 @@ ln -sfn "$STAMP" "$CACHE/current"
 rm -rf "$WORK"
 ```
 
-Then add the two `setup` commands from [Download cache](docs/how-it-works.md#download-cache) to your
-`.claude/pipeline.json`. That section also says who may fill the folder, and how to add Docker images.
+Then add the `cache` entry from [Download cache](docs/how-it-works.md#download-cache) to your
+`.claude/pipeline.json`. The key needs this release or a later one: an older pipeline refuses it. That section also
+says who may fill the folder, how to add Docker images, and the `setup` commands for a repo without the key.
 
 **Check:** `tar -tf "$CACHE/current/deps.tar" | head -3` lists paths under `store/`, and the next new step's
 `NN-setup.log` shows `downloaded 0` for `pnpm install`.

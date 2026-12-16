@@ -108,7 +108,7 @@ LIMIT_MARGIN_SECONDS = 120
 LIMIT_UNKNOWN_WAIT_SECONDS = 30 * 60
 STOP_GRACE_SECONDS = 120
 KILL_SWITCH_WAIT_SECONDS = 300
-CACHE_COPY_TIMEOUT_SECONDS = 300  # per file of the box's download cache: sbx cp moved 790 MB in 3 s
+CACHE_COPY_TIMEOUT_SECONDS = 300  # per file of the box's download cache, copied or streamed: sbx cp moved 790 MB in 3 s
 CHECK_TIMEOUT_SECONDS = 3600
 PR_TEXT_TIMEOUT_SECONDS = 60  # the pr-text skill's check.py, run by the respond gate
 STDERR_TAIL_CHARS = 300
@@ -924,19 +924,37 @@ def ensure_template(state):
                           if failures in TEMPLATE_PINGS else None)
 
 
-def copy_cache(state, name):
+def copy_cache(state, context):
     """A new sandbox gets the box's download cache for its repo, when the box keeps one: once, at creation, so a
-    setup retry never copies again. Without it, or when the copy fails, setup downloads as it always did."""
+    setup retry never hands it over again. With the repo's `cache` key each named file goes to its command's stdin;
+    without it every file is copied for setup. Without a cache, or when a hand-over fails, setup downloads as it
+    always did."""
+    name = context['name']
+    commands = context['config']['cache']
     files, refusal = backend.cache_files(state['repo'])
 
-    try:
-        if refusal:
-            raise backend.BackendError(refusal)
+    def failed(error):
+        note(state, f'the download cache was not handed to {name}, setup downloads instead: {error}')
 
-        for path in files:
-            backend.copy_in(name, path, backend.cache_dir(name), timeout=CACHE_COPY_TIMEOUT_SECONDS)
-    except backend.BackendError as error:
-        note(state, f'the download cache was not copied into {name}, setup downloads instead: {error}')
+    if refusal:
+        failed(refusal)
+    elif commands:
+        paths = {path.name: path for path in files}
+
+        for file, command in commands.items():
+            if file in paths:
+                try:
+                    backend.stream_in(name, paths[file], command, context['workspace'],
+                                      lambda text: append_log(state, 'setup', text),
+                                      timeout=CACHE_COPY_TIMEOUT_SECONDS)
+                except backend.BackendError as error:
+                    failed(error)
+    else:
+        try:
+            for path in files:
+                backend.copy_in(name, path, backend.cache_dir(name), timeout=CACHE_COPY_TIMEOUT_SECONDS)
+        except backend.BackendError as error:
+            failed(error)
 
 
 def ensure_sandbox(state):
@@ -964,7 +982,7 @@ def ensure_sandbox(state):
                         'sbx ls; sbx diagnose; pipeline template', 'sandbox create failed')
 
         backend.lock_egress(name)
-        copy_cache(state, name)
+        copy_cache(state, context)
         KIT_COPIED.discard(name)
     else:
         if current == 'running' and name not in ACTIVE_SANDBOXES:
@@ -1052,7 +1070,7 @@ def setup_traffic(before, after):
 def run_setup(state, context):
     config = context['config']
     before = backend.traffic(context['name'])
-    cached = backend.cache_files(state['repo'])[0]
+    cached = not config['cache'] and backend.cache_files(state['repo'])[0]
     failures, seal_failures = backend.setup(context['name'], context['workspace'], config['setup'],
                                             config['setupEgress'], lambda text: append_log(state, 'setup', text),
                                             env={'PIPELINE_CACHE': backend.cache_dir(context['name'])} if cached else None)

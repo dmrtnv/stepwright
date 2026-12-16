@@ -414,6 +414,16 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual((config['gateConfig'], config['dependencyFields'], config['github']), ([], [], {'protected': []}))
         self.assertEqual(config['migrations']['dir'], 'packages/db/drizzle/')
 
+    def test_cache_validation_errors_are_named(self):
+        for cache in (['deps.tar'], {'deps.tar': 1}, {'deps.tar': ''}, {'a/deps.tar': 'cat'}, {'': 'cat'}):
+            self.check(dict(VALID, cache=cache), r'cache is \{"<file name>": "<command>"\}')
+
+    def test_cache_defaults_to_empty_and_keeps_its_shape(self):
+        self.assertEqual(adapter.validate('a/r', dict(VALID))['cache'], {})
+        self.assertEqual(adapter.validate('a/r', dict(VALID, cache={}))['cache'], {})
+        commands = {'deps.tar': 'tar -x', 'images.tar': 'docker load -q'}
+        self.assertEqual(adapter.validate('a/r', dict(VALID, cache=dict(commands)))['cache'], commands)
+
     def test_the_node_pnpm_preset_is_valid(self):
         draft = json.loads((Path(adapter.__file__).parent / 'examples/pipeline.node-pnpm.json').read_text())
         config = adapter.validate('acme/shop', draft)

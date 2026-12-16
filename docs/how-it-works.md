@@ -102,7 +102,8 @@ Step by step: [INSTALL.md](../INSTALL.md). Notes for later:
 
 - `base`
 - `setup`: commands, run in the VM with only `setupEgress` reachable, then egress is sealed and checked. When the
-  box keeps a [download cache](#download-cache) for the repo, they see its copy in `$PIPELINE_CACHE`.
+  box keeps a [download cache](#download-cache) for the repo and the repo has no `cache` key, they see its copy
+  in `$PIPELINE_CACHE`.
 - `checkFast` (`{name, run, flakeReruns?}`): the gate commands; a flaky one reruns whole.
 - `protected`: gitignore-style globs the agent may not change.
 - `ci.requiredChecks`
@@ -113,21 +114,26 @@ Optional:
 - `dependencyFields` (package.json fields ⇒ fail)
 - `migrations {dir, journal, generate}` (append-only + data-loss ⚑)
 - `github.protected` (branches prove-gate checks for an update restriction)
+- `cache {"<file name>": "<command>"}` (hands a file of the box's [download cache](#download-cache) to its
+  command's stdin once, when the sandbox is created)
 
 Unknown keys are an error.
 
 ## Download cache
 
 A new sandbox has an empty disk, so its setup downloads the repo's packages and images again. When the box keeps a
-download cache for the repo, each new sandbox gets a copy before setup. Nothing changes without one.
+download cache for the repo, each new sandbox gets it before setup. Nothing changes without one.
 
 - The folder: `~/.cache/pipeline/repos/<owner>/<repo>/current/`, usually a link to a dated folder beside it. It holds
-  plain files, for example a tar of the package manager's store and a `docker save` of the images.
-- The copy: when a sandbox is created, every regular file in the folder is copied to `/home/agent/.cache/pipeline/`
-  in it, once. A setup retry and a setup after a rebase do not copy again. Links inside the folder are not copied.
-- The use: setup commands get that path in `PIPELINE_CACHE`. Write them so that a missing file changes nothing, and
-  delete the copies when setup has used them.
-- A refused folder or a failed copy leaves a note on the step, and setup downloads as before.
+  plain files, for example a tar of the package manager's store and a `docker save` of the images. Links inside the
+  folder are never handed over.
+- With the repo's `cache` key, each file it names goes to its command's stdin, through `sbx exec -i`, once, when the
+  sandbox is created. Nothing is copied onto the sandbox's disk, and setup gets no `PIPELINE_CACHE`.
+- Without the key, every file is copied into the sandbox for setup. See "Without the `cache` key" below.
+- A setup retry and a setup after a rebase never hand the cache over again.
+- A refused folder, a failed copy or a failed command leaves a note on the step, and setup downloads as before:
+  `the download cache was not handed to <vm>, setup downloads instead: …`. For a failed command the note ends with
+  `the command for <file> exited <code>:` and the tail of its output. Exit 125 can also come from `sbx exec` itself.
 
 Who may fill it: only you, from the host, from content no sandbox and no pull request can change, such as the base
 branch's lockfile. What setup unpacks is what every later stage of the repo works with. pnpm's rule for CI caches
@@ -135,19 +141,55 @@ applies: "Do not let untrusted CI jobs write to a store or metadata cache that t
 (<https://pnpm.io/continuous-integration>). The pipeline refuses a folder that is not yours, one that your group or
 others can write, and a `current` that points outside `repos/<owner>/<repo>/`.
 
+### The `cache` key
+
 For a pnpm project, [INSTALL step 8.3](../INSTALL.md#83-reuse-downloads-in-new-sandboxes-optional) fills the folder
 with `deps.tar`: pnpm's store, and its record that the lockfile passed the supply-chain policies, so an unchanged
-lockfile is not verified against the registry again. These `setup` commands use it, the first before your
-`pnpm install` and the second after it:
+lockfile is not verified against the registry again. For Docker images, save them on the host with
+`docker save <image>... -o <folder>/images.tar`. Add this to `.claude/pipeline.json`:
+
+```json
+"cache": {
+  "deps.tar": "mkdir -p node_modules ~/.cache/pnpm && tar -xf - -P --transform=\"s,^store\\(/\\|$\\),node_modules/.pnpm-store/,\" --transform=\"s,^cache\\(/\\|$\\),$HOME/.cache/pnpm/,\" || { rm -rf node_modules/.pnpm-store; false; }",
+  "images.tar": "docker load -q"
+}
+```
+
+The `deps.tar` command expects an archive that holds `store/` and `cache/` only, as INSTALL step 8.3 makes it. If
+your archive carries more, add `--anchored --exclude=<name>` to the tar command for each extra top-level name. In a
+sandbox pnpm keeps its store in the clone, `node_modules/.pnpm-store` (`pnpm store path` prints it). With the store
+and the record in place, `pnpm install --frozen-lockfile` prints `downloaded 0`.
+
+How the commands run:
+
+- In the clone, in the key's order, right after the sandbox's egress is locked. That is before the step's branch,
+  the stage kit and the git identity exist.
+- A name the folder does not hold does nothing. A file the key does not name is not handed over.
+- Each command is in the step's setup log as `cache <file>: <command> → exit N`, with its output.
+- A failed command leaves the note, and the next file still goes.
+- Each file has the time limit `CACHE_COPY_TIMEOUT_SECONDS`. A command that runs longer fails.
+
+Rules for a command:
+
+- Write only paths git ignores, such as `node_modules/` or a folder under `~`. A tracked path makes the branch
+  checkout fail.
+- No setup host is reachable yet: only the agent's hosts are.
+- On failure, exit non-zero and remove what you half wrote, as the `deps.tar` command does.
+- Reading all of stdin is not required: the pipeline reads what is left after the command ends.
+
+### Without the `cache` key
+
+Every regular file in the folder is copied to `/home/agent/.cache/pipeline/` in the new sandbox, once. Setup commands
+get that path in `PIPELINE_CACHE`. Write them so that a missing file changes nothing, and delete the copies when
+setup has used them. For `deps.tar`, these `setup` commands use it, the first before your `pnpm install` and the
+second after it:
 
 ```json
 "if [ -e \"${PIPELINE_CACHE:-}/deps.tar\" ] && [ ! -e node_modules/.pnpm-store ]; then mkdir -p node_modules/.pnpm-store ~/.cache/pnpm && tar -xf \"$PIPELINE_CACHE/deps.tar\" -C node_modules/.pnpm-store --strip-components=1 store || rm -rf node_modules/.pnpm-store; tar -xf \"$PIPELINE_CACHE/deps.tar\" -C ~/.cache/pnpm --strip-components=1 cache 2>/dev/null || true; fi",
 "rm -f \"${PIPELINE_CACHE:-/nonexistent}/deps.tar\""
 ```
 
-In a sandbox pnpm keeps its store in the clone, `node_modules/.pnpm-store` (`pnpm store path` prints it). With the
-store and the record in place, `pnpm install --frozen-lockfile` prints `downloaded 0`. For Docker images, save them
-on the host with `docker save <image>... -o <folder>/images.tar` and load them in setup before the first pull:
+For `images.tar`, load it in setup before the first pull:
 
 ```json
 "[ ! -e \"${PIPELINE_CACHE:-}/images.tar\" ] || docker load -q -i \"$PIPELINE_CACHE/images.tar\" || true"
@@ -336,7 +378,7 @@ on the host with `docker save <image>... -o <folder>/images.tar` and load them i
     as a co-author);
   - branch `agent/<feature>-NN-<slug>` from `origin/<base>` (never from a stale one), setup with only
     `setupEgress`, then an egress canary (example.com and a setup host must be unreachable). A new VM first gets
-    the box's [download cache](#download-cache) for the repo, when there is one.
+    the box's [download cache](#download-cache) for the repo, handed over or copied, when there is one.
   - A lost VM is recreated from the host ref; a lost session restarts fresh with the branch's commits and `pr.md`
     as context.
   - A failed `sbx create`, VM git config, base fetch (also before a rebase), setup command or `sbx policy allow` is
@@ -464,7 +506,7 @@ Tick then polls each done step's PR:
   run and clean rebase, and the line is read in the peak sample just before that stop, so each line covers one VM
   run. The `setup` line is a sample taken right after the setup commands, in the middle of a VM run. That run's next
   line holds the setup too: subtract the `setup` line from that one line only. Every other line is its run's own
-  writes. On a step's first run the `setup` line also holds the sandbox create and the cache copy. `not read` when
+  writes. On a step's first run the `setup` line also holds the sandbox create and the cache hand-over or copy. `not read` when
   the sample failed or had no disk figure for this VM.
 - old logs: after `pipeline gc` an old stage, gate or setup log of a merged step is the log's name plus `.xz`, with
   tokens shown as `…`. Read it with `xzcat`, e.g. `xzcat <log>.xz | tail -n 1 | jq .structured_output` for a stage log.
