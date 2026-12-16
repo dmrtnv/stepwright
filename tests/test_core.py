@@ -2416,7 +2416,10 @@ class RunnerTest(RunnerCase):
         calls = self.sbx_calls()
         stream = self.streams()[0]
         self.assertEqual(stream[stream.index('-w') + 1], backend.WORKSPACE_TEMPLATE.format(name=SANDBOX))
-        self.assertLess(calls.index(stream), [call[:2] for call in calls].index(['policy', 'allow']))
+        prefixes = [call[:2] for call in calls]
+        self.assertLess(len(prefixes) - 1 - prefixes[::-1].index(['policy', 'deny']), calls.index(stream),
+                        'a cache command runs only after the egress lock')
+        self.assertLess(calls.index(stream), prefixes.index(['policy', 'allow']))
         self.assertIn(f'cache deps.tar: {command} → exit 0\nreceived 4\n', self.setup_log())
 
     def test_a_failed_box_cache_command_leaves_a_note_and_the_next_file_still_goes(self):
