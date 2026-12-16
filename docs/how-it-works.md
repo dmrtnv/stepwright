@@ -150,7 +150,7 @@ lockfile is not verified against the registry again. For Docker images, save the
 
 ```json
 "cache": {
-  "deps.tar": "mkdir -p node_modules ~/.cache/pnpm && tar -xf - -P --transform=\"s,^store/,node_modules/.pnpm-store/,\" --transform=\"s,^cache/,$HOME/.cache/pnpm/,\" || { rm -rf node_modules/.pnpm-store; false; }",
+  "deps.tar": "mkdir -p node_modules ~/.cache/pnpm && tar -xf - -P --transform=\"s,^store\\(/\\|$\\),node_modules/.pnpm-store/,\" --transform=\"s,^cache\\(/\\|$\\),$HOME/.cache/pnpm/,\" || { rm -rf node_modules/.pnpm-store; false; }",
   "images.tar": "docker load -q"
 }
 ```

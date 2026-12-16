@@ -5,6 +5,7 @@ gate line.
 
 Run: python3 -m unittest tests/test_docs.py
 """
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import adapter  # noqa: E402
+import backend  # noqa: E402
 import core  # noqa: E402
 
 DOCS_PAGES = ('docs/how-it-works.md', 'docs/troubleshooting.md')
@@ -360,6 +362,48 @@ class Cost(unittest.TestCase):
         self.assertIn('Opus 5.5 (`claude-opus-5-5`)', self.readme)
         self.assertEqual(core.FALLBACK_MODEL, 'claude-sonnet-5-5')
         self.assertIn('falls back to Sonnet 5.5', self.readme)
+
+
+class CacheRecipe(unittest.TestCase):
+    """The `deps.tar` command in docs/how-it-works.md, run as the pipeline runs it, on an archive built like INSTALL
+    step 8.3, lands the store and the lockfile record and writes nothing else in the clone."""
+
+    def recipe(self):
+        body = dict(sections(read('docs/how-it-works.md')))['The `cache` key']
+        block = re.search(r'```json\n(.*?)\n```', body, re.S)[1]
+
+        return json.loads('{' + block + '}')['cache']['deps.tar']
+
+    def archive(self, base, *members):
+        work = base / 'work'
+        (work / 'store/v10/files/00').mkdir(parents=True)
+        (work / 'store/v10/files/00/blob').write_text('package')
+        (work / 'cache').mkdir()
+        (work / 'cache/lockfile-verified.jsonl').write_text('{}\n')
+        archive = base / 'deps.tar'
+        subprocess.run(['tar', '-cf', str(archive), '-C', str(work), 'store'], check=True)
+        subprocess.run(['tar', '-rf', str(archive), '-C', str(work), *members], check=True)
+
+        return archive
+
+    def test_the_deps_recipe_writes_only_the_store_and_the_record(self):
+        for members in (['cache/lockfile-verified.jsonl'], ['cache']):
+            with self.subTest(members), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                archive, clone, home = self.archive(base, *members), base / 'clone', base / 'home'
+                clone.mkdir()
+                home.mkdir()
+
+                with open(archive, 'rb') as handle:
+                    result = subprocess.run(['bash', '-c', backend.cache_command(self.recipe())], cwd=clone,
+                                            stdin=handle, capture_output=True, text=True,
+                                            env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home)})
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(sorted(path.name for path in clone.iterdir()), ['node_modules'])
+                self.assertEqual((clone / 'node_modules/.pnpm-store/v10/files/00/blob').read_text(), 'package')
+                self.assertEqual(sorted(path.name for path in (home / '.cache/pnpm').iterdir()),
+                                 ['lockfile-verified.jsonl'])
 
 
 if __name__ == '__main__':
