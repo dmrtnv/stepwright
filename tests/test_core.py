@@ -2436,6 +2436,14 @@ class RunnerTest(RunnerCase):
         self.assertEqual(self.pnpm_calls().count('install --frozen-lockfile'), 1)
         self.assertEqual(self.state()['stage'], 'implement', self.state()['reason'])
 
+    def test_box_cache_files_go_in_the_key_s_order_not_the_folder_s(self):
+        self.happy_path()
+        self.box_cache()
+        self.cache_key({'images.tar': 'echo images', 'deps.tar': 'echo deps'})
+        self.main(FEATURE, '--until', 'plan')
+        self.assertEqual([call[-1] for call in self.streams()],
+                         [backend.cache_command('echo images'), backend.cache_command('echo deps')])
+
     def test_a_box_cache_command_that_reads_nothing_ends_with_its_own_code(self):
         self.happy_path()
         self.box_cache()
