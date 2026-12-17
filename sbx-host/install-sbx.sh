@@ -9,13 +9,14 @@ command -v sbx >/dev/null || { echo "no sbx: install docker-sbx (https://docs.do
 id -nG | tr ' ' '\n' | grep -qx kvm ||
     { echo "not in kvm: sudo usermod -aG kvm \"\$USER\", then log in again (or newgrp kvm)" >&2; exit 1; }
 
-export SBX_NO_TELEMETRY=1
 # Every sbx call needs the capped daemon up first: one would autostart an uncapped daemon outside sbx.service.
 systemctl --user start sbx.service
 
 # Locked Down: nothing leaves a sandbox unless a per-sandbox rule allows it (the pipeline and ci-runner add them).
 # Must precede every other sbx command (else an interactive first-run prompt); one-time, so a rerun fails here.
 sbx policy init deny-all || echo "policy already initialized; check it is deny-all: sbx policy ls --wide" >&2
+# Telemetry off, as a saved setting: sbx 0.57.0 retired the environment variable and exits 1 when it sees it.
+sbx settings set telemetry.disabled true
 
 sbx version
 sbx settings set ssh.agentForwardingEnabled false

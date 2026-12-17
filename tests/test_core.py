@@ -119,6 +119,10 @@ def fail(message, code=1):
     sys.exit(code)
 
 
+if 'SBX_NO_TELEMETRY' in os.environ:  # sbx 0.57.0 retired it: a client that sees it does nothing else
+    fail('error: SBX_NO_TELEMETRY is no longer supported; save telemetry.disabled=true before continuing\n'
+         '  try: sbx settings set telemetry.disabled true && sbx daemon restart')
+
 command = args[0]
 
 if command == 'create':
@@ -3347,6 +3351,15 @@ class PrTextCheckerTest(unittest.TestCase):
 
         self.assertLess(time.monotonic() - started, 4)
         self.assertIn(f'The PR text checker {self.own / "check.py"} could not run (timed out after 1s)', found[0])
+
+
+class SbxCallTest(RunnerCase):
+    """What every sbx call gets from the runner."""
+
+    def test_an_sbx_call_gets_the_clone_size_and_nothing_else_on_top_of_the_environment(self):
+        with mock.patch.dict(os.environ, {'PATH': '/usr/bin', 'KEPT': 'yes'}, clear=True):
+            self.assertEqual(backend.sbx_env(), {'PATH': '/usr/bin', 'KEPT': 'yes',
+                                                 'DOCKER_SANDBOXES_CLONED_WORKSPACE_SIZE': '40g'})
 
 
 class TemplateTest(RunnerCase):

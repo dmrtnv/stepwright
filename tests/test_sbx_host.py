@@ -15,7 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'sbx-host'))
 import sbx_host  # noqa: E402
 
 GIB, MIB = 2**30, 2**20
-FAKE_SBX = '#!/bin/sh\n[ "$1 $2" = "ls --json" ] && exec cat "$FAKE_SBX_LS"\nexit 1\n'
+RETIRED = 'error: SBX_NO_TELEMETRY is no longer supported; save telemetry.disabled=true before continuing'
+FAKE_SBX = f"""#!/bin/sh
+[ -z "${{SBX_NO_TELEMETRY+set}}" ] || {{ echo "{RETIRED}" >&2; exit 1; }}
+[ "$1 $2" = "ls --json" ] && exec cat "$FAKE_SBX_LS"
+exit 1
+"""
 
 
 class HostCase(unittest.TestCase):

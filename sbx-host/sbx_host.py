@@ -110,7 +110,7 @@ def vms():
 
     try:
         result = subprocess.run(['sbx', 'ls', '--json'], capture_output=True, text=True, timeout=60,
-                                stdin=subprocess.DEVNULL, env=dict(os.environ, SBX_NO_TELEMETRY='1'))
+                                stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise HostError(f'sbx ls: {error}') from None
 
