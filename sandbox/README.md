@@ -55,6 +55,8 @@ From the docs and issues (2026-09-29, sbx 0.46.0):
 - sbx 0.57.0 retired the `SBX_NO_TELEMETRY` variable: a client that sees it exits 1 ("no longer supported") until
   the setting is saved ⇒ `install-sbx.sh` runs `sbx settings set telemetry.disabled true` and nothing sets the
   variable. The daemon reads the setting when it starts.
+- sbx 0.57.0: a network pattern takes only `*` and `**` as wildcards. `sbx policy allow network` rejects the whole
+  host list when one pattern holds `?` ("invalid network pattern") ⇒ name each host in `setupEgress`.
 - After a docker-sbx upgrade the old daemon keeps running. A client without a terminal does not replace it
   ("cannot prompt for restart: stdin is not a terminal") and exits 1 ⇒ the runner and `sbx-host` name
   `systemctl --user restart sbx.service` in place of sbx's own advice, `sbx daemon restart`, which starts a daemon
