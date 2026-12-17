@@ -6,6 +6,8 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+## v0.21.2 - 2026-12-17
+
 **Rerun the gate:** no (only a test changed).
 
 ### Fixed
