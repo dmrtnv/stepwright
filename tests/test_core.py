@@ -26,17 +26,22 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import adapter  # noqa: E402
 import backend  # noqa: E402
 import core  # noqa: E402
+from test_sbx_host import STALE_DAEMON  # noqa: E402
 
 SPAWN = core.spawn_feature_run  # the real one: RunnerCase patches core's
 NOTIFY = core.notify  # the real one too
 GITHUB_API = core.github_api  # the real ones too
 GITHUB_RAW = core.github_raw
 CI_UNITS = core.ci_units  # the real one: RunnerCase stubs it to {}
+
+RESTART_THE_UNIT = ('docker-sbx was upgraded and the daemon is older than the client. When no VM runs: '
+                    'systemctl --user restart sbx.service')
 
 FAKE_SBX = r'''#!/usr/bin/python3
 """Fake sbx: each sandbox is <root>/<name>/{home,workspace}; exec runs on the host with HOME=<home>, in its own
@@ -118,6 +123,13 @@ def fail(message, code=1):
     print(message, file=sys.stderr)
     sys.exit(code)
 
+
+if 'SBX_NO_TELEMETRY' in os.environ:  # sbx 0.57.0 retired it: a client that sees it does nothing else
+    fail('error: SBX_NO_TELEMETRY is no longer supported; save telemetry.disabled=true before continuing\n'
+         '  try: sbx settings set telemetry.disabled true && sbx daemon restart')
+
+if os.environ.get('FAKE_SBX_FAIL'):
+    fail(os.environ['FAKE_SBX_FAIL'])
 
 command = args[0]
 
@@ -3347,6 +3359,39 @@ class PrTextCheckerTest(unittest.TestCase):
 
         self.assertLess(time.monotonic() - started, 4)
         self.assertIn(f'The PR text checker {self.own / "check.py"} could not run (timed out after 1s)', found[0])
+
+
+class SbxCallTest(RunnerCase):
+    """What every sbx call gets from the runner."""
+
+    def test_an_sbx_call_gets_the_clone_size_and_nothing_else_on_top_of_the_environment(self):
+        with mock.patch.dict(os.environ, {'PATH': '/usr/bin', 'KEPT': 'yes'}, clear=True):
+            self.assertEqual(backend.sbx_env(), {'PATH': '/usr/bin', 'KEPT': 'yes',
+                                                 'DOCKER_SANDBOXES_CLONED_WORKSPACE_SIZE': '40g'})
+
+
+    def test_a_daemon_older_than_the_client_names_the_unit_restart_in_a_checked_call(self):
+        with mock.patch.dict(os.environ, {'FAKE_SBX_FAIL': STALE_DAEMON}):
+            self.assertEqual(self.main('template'), 1)
+
+        shown = self.output + self.errors
+        self.assertIn(f'target: ? (host, auto): sbx template ls --json… exited 1: {RESTART_THE_UNIT}', shown)
+        self.assertNotIn('sbx daemon restart', shown)
+        self.assertNotIn('cannot prompt', shown)
+
+    def test_a_daemon_older_than_the_client_names_the_unit_restart_in_an_unchecked_call(self):
+        with mock.patch.dict(os.environ, {'FAKE_SBX_FAIL': STALE_DAEMON}):
+            result = backend.sbx('stop', SANDBOX)
+
+        self.assertEqual((result.returncode, result.stderr), (1, RESTART_THE_UNIT))
+
+    def test_a_failure_that_only_warns_of_a_restart_keeps_sbxs_own_text(self):
+        forced = f'{STALE_DAEMON.splitlines()[2]}\nerror: sandbox is busy'
+
+        with mock.patch.dict(os.environ, {'FAKE_SBX_FAIL': forced}):
+            result = backend.sbx('rm', '--force', SANDBOX)
+
+        self.assertEqual((result.returncode, result.stderr.strip()), (1, forced))
 
 
 class TemplateTest(RunnerCase):

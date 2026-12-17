@@ -174,6 +174,15 @@ class FreshTest(InitCase):
         self.assertTrue(all(line.split(' ', 1)[0] in ('wrote', 'linked') for line in items), '\n'.join(lines))
         self.assertFalse(any(line.startswith('Warning') for line in lines), '\n'.join(lines))
 
+    def test_telemetry_is_off_through_the_saved_setting_and_not_the_retired_variable(self):
+        installer = (REPO / 'sbx-host/install-sbx.sh').read_text()
+
+        for text in (installer, (REPO / 'systemd/sbx.service').read_text()):
+            self.assertNotIn('SBX_NO_TELEMETRY', text)
+
+        calls = [line.split('||')[0].strip() for line in installer.splitlines() if line.startswith('sbx ')]
+        self.assertEqual(calls[:2], ['sbx policy init deny-all', 'sbx settings set telemetry.disabled true'])
+
     def test_the_upkeep_units_run_it_nightly_after_sbx_within_an_hour(self):
         self.assertEqual(self.init()[0], 0)
         service = (self.units / 'pipeline-upkeep.service').read_text().splitlines()

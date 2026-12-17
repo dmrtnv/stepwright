@@ -126,8 +126,9 @@ Run the one-time sbx setup, then sign in to Docker (it opens a browser):
 sbx login
 ```
 
-**Check:** `sbx-host status` prints the memory budget, and `sbx create --help` lists `--skills`. Stage VMs are created
-with `--skills off`, and an older sbx fails every create: update the `docker-sbx` package.
+**Check:** `sbx-host status` prints the memory budget, `sbx settings get telemetry.disabled` prints `true`, and
+`sbx create --help` lists `--skills`. Stage VMs are created with `--skills off`, and an older sbx fails every create:
+update the `docker-sbx` package.
 
 ## 4. Create your GitHub App
 

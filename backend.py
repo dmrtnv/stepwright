@@ -107,8 +107,9 @@ def sandbox_name(repo_short, feature, step_id):
 
 
 def sbx_env():
-    """No telemetry; a 40 GB clone disk (a monorepo's node_modules and Docker images outgrow the default)."""
-    return dict(os.environ, SBX_NO_TELEMETRY='1', DOCKER_SANDBOXES_CLONED_WORKSPACE_SIZE='40g')
+    """A 40 GB clone disk (a monorepo's node_modules and Docker images outgrow the default). Telemetry is off through
+    the saved setting `telemetry.disabled` (install-sbx.sh): sbx 0.57.0 exits 1 on the variable that used to do it."""
+    return dict(os.environ, DOCKER_SANDBOXES_CLONED_WORKSPACE_SIZE='40g')
 
 
 def run(argv, timeout=120, stdin=None, check=False):
@@ -119,6 +120,9 @@ def run(argv, timeout=120, stdin=None, check=False):
     except subprocess.TimeoutExpired as error:
         output = error.stdout.decode(errors='replace') if isinstance(error.stdout, bytes) else (error.stdout or '')
         result = subprocess.CompletedProcess(argv, 124, output, f'timeout after {timeout}s')
+
+    if result.returncode != 0:
+        result.stderr = sbx_host.failure(result.stderr)
 
     if check and result.returncode != 0:
         raise BackendError(f'{" ".join(str(a) for a in argv[:4])}… exited {result.returncode}: '
