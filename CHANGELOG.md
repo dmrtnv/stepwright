@@ -6,6 +6,32 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** yes (docker-sbx 0.57.0 changed how telemetry is turned off, and the runner's sbx calls with it).
+
+### Fixed
+
+- The pipeline works with docker-sbx 0.57.0 and newer. That release retired the `SBX_NO_TELEMETRY` variable, and an
+  sbx that sees it exits 1, so every sbx call of the runner and of `sbx-host` failed: `pipeline status` showed
+  `[template ?]` and no stage could start. Nothing sets the variable now. Telemetry stays off through the saved sbx
+  setting `telemetry.disabled`, which `sbx-host/install-sbx.sh` sets.
+- Do this once on a box you installed before this release, before or after `pipeline update`, when
+  `pipeline status` shows no running stage and no other VM runs. Each restart ends every VM.
+  1. Delete the line `Environment=SBX_NO_TELEMETRY=1` from `~/.config/systemd/user/sbx.service`. `pipeline init`
+     keeps a unit you already have, so it does not do this for you. Remove the variable from your shell profile
+     too, if you set it there.
+  2. Run `systemctl --user daemon-reload`.
+  3. Run these as one line, so that no sbx call runs while the daemon is down:
+     `systemctl --user restart sbx.service && sbx settings set telemetry.disabled true && systemctl --user restart sbx.service`
+  4. Check: `sbx settings get telemetry.disabled` prints `true`, and `pipeline template` prints a `target:` line
+     without `?`.
+
+  Do not run `sbx daemon restart`, although sbx's own messages suggest it. It starts a daemon outside `sbx.service`
+  and its memory and CPU caps.
+- After a docker-sbx upgrade the old daemon keeps running, and an sbx call without a terminal fails until the
+  daemon is replaced. `pipeline` and `sbx-host` now say so in one line: "docker-sbx was upgraded and the daemon is
+  older than the client. When no VM runs: systemctl --user restart sbx.service". Before, they showed sbx's own
+  text, which suggests `sbx daemon restart`.
+
 ## v0.21 - 2026-12-16
 
 **Rerun the gate:** no (no stage kit or `STAGES` change).

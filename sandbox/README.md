@@ -14,7 +14,7 @@ deny-by-default. This folder holds the template and the gate that proves it; the
 ## Run order
 ```
 # root: docker-sbx from Docker's apt repo (docs.docker.com/ai/sandboxes/install), you in the kvm group (log out/in)
-../sbx-host/install-sbx.sh                     # sbx policy init deny-all, SSH agent forwarding off, sbx.service
+../sbx-host/install-sbx.sh                     # sbx policy init deny-all, telemetry and SSH agent forwarding off, sbx.service
 sbx login                                      # Docker account (browser)
 pipeline template build                        # the target template (config.json "template"); auto mode rebuilds on host upgrades itself
 ./gate.py --repo <checkout>                    # from a terminal; asks for one in-sandbox /login if needed
@@ -52,6 +52,14 @@ From the docs and issues (2026-09-29, sbx 0.46.0):
 - sbx 0.56.0: a VM refuses to start when a host folder mounted into it is gone.
 - sbx 0.56.0: an `sbx exec -i` command that stops reading stdin early makes `sbx exec` exit 125 ("connection reset
   by peer") ⇒ the runner drains what a cache command leaves unread.
+- sbx 0.57.0 retired the `SBX_NO_TELEMETRY` variable: a client that sees it exits 1 ("no longer supported") until
+  the setting is saved ⇒ `install-sbx.sh` runs `sbx settings set telemetry.disabled true` and nothing sets the
+  variable. The daemon reads the setting when it starts.
+- After a docker-sbx upgrade the old daemon keeps running. A client without a terminal does not replace it
+  ("cannot prompt for restart: stdin is not a terminal") and exits 1 ⇒ the runner and `sbx-host` name
+  `systemctl --user restart sbx.service` in place of sbx's own advice, `sbx daemon restart`, which starts a daemon
+  outside the unit's caps. A call with `--force` printed "restarting (--force)" in the daemon's journal and replaced
+  it (seen with 0.56.0, not reproduced).
 - Claude login is a global host-side sbx secret; the VM only holds `…proxy-managed` placeholders, and the proxy swaps
   any Anthropic key for yours. Kit writes `settings.json` with `bypassPermissions` ⇒ the runner replaces it.
 - Docker Hub layers come from `production.cloudfront.docker.com`; the auto-start banner goes to stderr.

@@ -38,8 +38,13 @@ Each item is the status or message, then what you do.
 - `ready`, "queued: sbx.service not active": `systemctl --user start sbx.service` (if another daemon holds
   `sandboxd.lock`: the hand-started daemon fix in [Setup notes](how-it-works.md#setup-notes)); tick resumes.
   - Never run `sbx …` by hand while it is down: that autostarts the daemon which blocks the unit.
-  - After an unattended docker-sbx upgrade (`/var/log/apt/history.log`) the unit restarts itself
-    (`Restart=always`); rerun `sandbox/gate.py`.
+  - After a docker-sbx upgrade (`/var/log/apt/history.log`) the old daemon keeps running. sbx calls then fail with
+    "docker-sbx was upgraded and the daemon is older than the client", until an sbx call with `--force` (the runner
+    removes VMs with one) or you replace the daemon. When no VM runs: `systemctl --user restart sbx.service`. Then
+    rerun `sandbox/gate.py`.
+  - Never run `sbx daemon restart`, which sbx's own errors suggest: it starts a daemon outside the unit's caps.
+  - "SBX_NO_TELEMETRY is no longer supported" (sbx 0.57.0 and newer): the unit or your shell still sets the
+    variable. Follow the numbered steps in [CHANGELOG.md](../CHANGELOG.md): search it for the variable's name.
 - "CI … not a code failure (network: …): rerun n/2": nothing: the failed step shows a failed DNS lookup (CI VMs
   resolve through the host, see [Host DNS](how-it-works.md#host-dns)), or a proxy or registry answering apt or an
   image pull with a 5xx; GitHub reruns it.
