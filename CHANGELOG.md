@@ -6,6 +6,8 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+## v0.21.1 - 2026-12-17
+
 **Rerun the gate:** yes (docker-sbx 0.57.0 changed how telemetry is turned off, and the runner's sbx calls with it).
 
 ### Fixed
