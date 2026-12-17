@@ -2350,8 +2350,8 @@ class RunnerTest(RunnerCase):
         self.assertEqual(self.cache_copies(), [])
         self.assertEqual(self.setup_environments(), [None])
         self.assertEqual(self.state()['notes'], [])
-        self.assertFalse(any('PIPELINE_CACHE' in ' '.join(call) or '.cache/pipeline' in ' '.join(call)
-                             for call in plain), 'no sbx call names the cache')
+        named = ('PIPELINE_CACHE', backend.cache_dir(SANDBOX), str(backend.REPO_CACHE))
+        self.assertFalse(any(name in ' '.join(call) for call in plain for name in named), 'no sbx call names the cache')
 
     def test_a_box_cache_link_that_leaves_its_folder_is_not_copied(self):
         self.happy_path()
