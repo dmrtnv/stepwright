@@ -37,6 +37,8 @@ PEAK_DAYS = 30
 DEFAULT_CONFIG = {'reserve': {'pl': 8192 + VM_OVERHEAD_MIB, 'ci': 7168 + VM_OVERHEAD_MIB}, 'floorGib': 10,
                   'budget': 'high'}
 BUDGETS = ('high', 'max+swap-1G')
+STALE_DAEMON = ('docker-sbx was upgraded and the daemon is older than the client. When no VM runs: '
+                f'systemctl --user restart {UNIT}')
 
 
 class HostError(Exception):
@@ -101,6 +103,13 @@ def cgroup():
     return CGROUP_ROOT / group.lstrip('/') if group else None
 
 
+def failure(output):
+    """What a failed sbx call printed, or what to do when the client would not replace an older daemon: sbx's own
+    advice there, `sbx daemon restart`, starts a daemon outside the unit's caps. `needs to restart` alone is no sign
+    of it: that warning also precedes the restart a `--force` call makes."""
+    return STALE_DAEMON if 'cannot prompt for restart' in output else output
+
+
 def vms():
     """[{name, status, memory_mib}] from one `sbx ls --json` (never an exec: that would start a stopped VM)."""
     problem = guard()
@@ -115,7 +124,7 @@ def vms():
         raise HostError(f'sbx ls: {error}') from None
 
     if result.returncode != 0:
-        raise HostError(f'sbx ls exited {result.returncode}: {(result.stderr or result.stdout).strip()[-300:]}')
+        raise HostError(f'sbx ls exited {result.returncode}: {failure(result.stderr or result.stdout).strip()[-300:]}')
 
     try:
         return [{'name': item['name'], 'status': item.get('status'), 'memory_mib': item.get('memory_mib') or 0}

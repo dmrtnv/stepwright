@@ -22,6 +22,14 @@ FAKE_SBX = f"""#!/bin/sh
 exit 1
 """
 
+STALE_DAEMON = (  # what a 0.57.0 client without a terminal printed while the daemon was still 0.56.0
+    '  Client Version:  v0.57.0 9d19048e5ee8fb0caeefbb564ec858260a6ce6dc (build 49778848696.1)\n'
+    '  Server Version:  v0.56.0 2b95432640d336c41dba1c8fe465a6d10d05468d (build 48147773567.1)\n'
+    'warning: Docker Sandboxes has been updated and needs to restart; all running sandboxes will be stopped\n'
+    'error: ensure daemon: cannot prompt for restart: stdin is not a terminal; run the command in an interactive '
+    'terminal to confirm the restart\n'
+    '  try: sbx daemon restart')
+
 
 class HostCase(unittest.TestCase):
     def setUp(self):
@@ -165,6 +173,24 @@ class FitsTest(HostCase):
         self.units['sbx.service'] = False
         self.assertEqual(sbx_host.guard(), 'sbx.service is not active (systemctl --user start sbx.service)')
         self.assertRaises(sbx_host.HostError, sbx_host.fits, 'pl')
+
+    def test_a_daemon_older_than_the_client_names_the_unit_restart(self):
+        (self.base / 'bin/sbx').write_text(f"#!/bin/sh\ncat >&2 <<'END'\n{STALE_DAEMON}\nEND\nexit 1\n")
+
+        with self.assertRaises(sbx_host.HostError) as raised:
+            sbx_host.vms()
+
+        self.assertEqual(str(raised.exception),
+                         'sbx ls exited 1: docker-sbx was upgraded and the daemon is older than the client. '
+                         'When no VM runs: systemctl --user restart sbx.service')
+
+    def test_another_sbx_failure_keeps_sbxs_own_text(self):
+        (self.base / 'bin/sbx').write_text(f"#!/bin/sh\necho '{STALE_DAEMON.splitlines()[2]}' >&2\nexit 1\n")
+
+        with self.assertRaises(sbx_host.HostError) as raised:
+            sbx_host.vms()
+
+        self.assertEqual(str(raised.exception), f'sbx ls exited 1: {STALE_DAEMON.splitlines()[2]}')
 
 
 class ClaimTest(HostCase):

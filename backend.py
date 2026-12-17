@@ -121,6 +121,9 @@ def run(argv, timeout=120, stdin=None, check=False):
         output = error.stdout.decode(errors='replace') if isinstance(error.stdout, bytes) else (error.stdout or '')
         result = subprocess.CompletedProcess(argv, 124, output, f'timeout after {timeout}s')
 
+    if result.returncode != 0:
+        result.stderr = sbx_host.failure(result.stderr)
+
     if check and result.returncode != 0:
         raise BackendError(f'{" ".join(str(a) for a in argv[:4])}… exited {result.returncode}: '
                            f'{(result.stderr or result.stdout).strip()[-500:]}')
