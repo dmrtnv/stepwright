@@ -6,6 +6,14 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (only a test changed).
+
+### Fixed
+
+- `sandbox/gate.py --repo` on a stepwright checkout no longer fails its `checkFast test` check. The gate clones the
+  repo under `~/.cache/pipeline/gate/`, and one test failed in any checkout below `~/.cache/pipeline`. The runner
+  itself does not change.
+
 ## v0.21.1 - 2026-12-17
 
 **Rerun the gate:** yes (docker-sbx 0.57.0 changed how telemetry is turned off, and the runner's sbx calls with it).
