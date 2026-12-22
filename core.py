@@ -96,6 +96,12 @@ STAGES = {
 }
 FALLBACK_MODEL = 'claude-sonnet-5-5'
 USAGE_PROBE_MODEL = 'claude-haiku-4-5-20251001'
+USAGE_PROBE_FAILED = 'usage probe failed: '
+USAGE_PROBE_CAUSE_CHARACTERS = 160
+# What keeps a host-side `claude -p` call (the usage probe, the sweep's judge) apart from the host's own setup: no
+# CLAUDE.md, hook or plugin; no built-in tool; no MCP server and no MCP tool. `--tools ''` alone leaves MCP tools in,
+# and without ToolSearch every one of their definitions loads upfront.
+HOST_CALL_ISOLATION = ('--safe-mode', '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*')
 STAGE_ORDER = ('plan', 'implement', 'rebase', 'review', 'respond', 'update', 'publish', 'done')
 VM_STAGES = ('plan', 'implement', 'rebase', 'review', 'respond', 'update')
 BRANCH_PREFIX = 'agent'
@@ -1161,8 +1167,19 @@ def slots_held():
     return sum(1 for path in LOGS.glob('slot-*.lock') if locked_path(path))
 
 
+def usage_file():
+    return parse_json(USAGE.read_text()) if USAGE.exists() else {}
+
+
+def write_usage_file(usage):
+    LOGS.mkdir(parents=True, exist_ok=True)
+    temporary = USAGE.with_name(f'usage.json.{os.getpid()}.tmp')
+    temporary.write_text(json.dumps(usage) + '\n')
+    os.replace(temporary, USAGE)
+
+
 def read_usage():
-    usage = parse_json(USAGE.read_text()) if USAGE.exists() else {}
+    usage = usage_file()
 
     return usage if usage.get('at') else None
 
@@ -1184,56 +1201,116 @@ def write_usage(windows):
     carried = {window: {**info, 'at': info.get('at') or old['at']} for window, info in old.items()
                if window != 'at' and window not in windows and live_window(info, now)}
     fresh = {window: {**info, 'at': now} if isinstance(info, dict) else info for window, info in windows.items()}
-    LOGS.mkdir(parents=True, exist_ok=True)
-    temporary = USAGE.with_name(f'usage.json.{os.getpid()}.tmp')
-    temporary.write_text(json.dumps({'at': now, **carried, **fresh}) + '\n')
-    os.replace(temporary, USAGE)
+    write_usage_file({'at': now, **carried, **fresh})
 
 
-def usage_probe():
-    """A tiny Haiku call on the host (no tools, no session kept) whose rate_limit_event refreshes usage.json, so your
-    manual use since the last stage is seen. Returns an error text or None."""
+def record_usage_probe_problem(text):
+    """Keep why the last probe gave no reading, for the status (it never probes). The reading's own `at` is never
+    written or changed, so the file still reads as stale, or as no reading at all, and the next tick probes again; a
+    fresh reading (write_usage) drops the key."""
+    write_usage_file({**usage_file(), 'probe_problem': {'at': time.time(), 'text': text}})
+
+
+def usage_probe_problem():
+    """The last probe's stored problem as {at, text}, None when the last probe gave a reading."""
+    problem = usage_file().get('probe_problem')
+    valid = isinstance(problem, dict) and isinstance(problem.get('text'), str) and \
+        isinstance(problem.get('at'), (int, float))
+
+    return problem if valid else None
+
+
+def usage_probe_argv():
+    """The usage probe: one Haiku turn that loads nothing of the host (HOST_CALL_ISOLATION) and keeps no session."""
+    return [CLAUDE, '-p', 'Reply with OK only.', '--model', USAGE_PROBE_MODEL, *HOST_CALL_ISOLATION,
+            '--no-session-persistence', '--output-format', 'stream-json', '--verbose']
+
+
+def usage_probe_cause(events, stderr):
+    """Why a probe's stream gave no usage windows, as one printable line: the last result event's error (its
+    `subtype` stays `success` on an API error, and its text can be empty), else stderr's last lines, else the event
+    that is missing."""
+    result = next((event for event in reversed(events) if event.get('type') == 'result'), {})
+    cause = ''
+
+    if result and (result.get('is_error') or result.get('subtype') != 'success'):
+        subtype = result.get('subtype')
+        reason = result.get('terminal_reason') or (subtype if subtype != 'success' else None)
+        detail = result.get('result') or next(iter(result.get('errors') or []), None)
+        cause = ': '.join(str(part) for part in (reason, detail) if part)
+
+    cause = printable(cause) or printable(tail(stderr, 2))
+
+    if not cause:
+        seen = any(event.get('type') == 'rate_limit_event' for event in events)
+        cause = 'the rate_limit_event has no unifiedWindows' if seen else 'no rate_limit_event in the stream'
+
+    return cause if len(cause) <= USAGE_PROBE_CAUSE_CHARACTERS else cause[:USAGE_PROBE_CAUSE_CHARACTERS] + '…'
+
+
+def usage_probe_reading(timeout=180):
+    """A tiny Haiku call on the host whose rate_limit_event refreshes usage.json, so your manual use since the last
+    stage is seen. Returns (failure, limit): why it gave no reading, and the usage limit it found reached. A probe
+    without a reading stores its problem (record_usage_probe_problem)."""
     LOGS.mkdir(parents=True, exist_ok=True)
+    windows, limit = None, None
 
     try:
-        result = subprocess.run([CLAUDE, '-p', 'Reply with OK only.', '--model', USAGE_PROBE_MODEL, '--tools', '',
-                                 '--no-session-persistence', '--output-format', 'stream-json', '--verbose'],
-                                capture_output=True, text=True, errors='replace', timeout=180, cwd=str(LOGS),
-                                stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return f'usage probe failed: {error}'
+        result = subprocess.run(usage_probe_argv(), capture_output=True, text=True, errors='replace', timeout=timeout,
+                                cwd=str(LOGS), stdin=subprocess.DEVNULL)
+    except OSError as error:
+        cause = f'cannot run {CLAUDE}: {error.strerror or error}'
+    except subprocess.TimeoutExpired:
+        cause = f'no answer in {timeout} s'
+    else:
+        events = [parse_json(line) for line in result.stdout.splitlines()]
 
-    windows, rejected = None, None
+        for event in events:
+            info = event.get('rate_limit_info') or {}
 
-    for line in result.stdout.splitlines():
-        event = parse_json(line)
-        info = event.get('rate_limit_info') or {}
+            if event.get('type') == 'rate_limit_event':
+                reported = info.get('unifiedWindows')
+                windows = reported if isinstance(reported, dict) and reported else windows
 
-        if event.get('type') == 'rate_limit_event':
-            windows = info.get('unifiedWindows') or windows
-            rejected = info if info.get('status') == 'rejected' else rejected
+                if info.get('status') == 'rejected':
+                    limit = f"usage limit ({info.get('rateLimitType') or 'usage'}) reached"
+
+        cause = f'{usage_probe_cause(events, result.stderr)} (exit {result.returncode})'
 
     if windows:
         write_usage(windows)
 
-    if rejected:
-        return f"usage limit ({rejected.get('rateLimitType') or 'usage'}) reached"
+        return None, limit
 
-    return None if windows else f'usage probe gave no usage (exit {result.returncode}: {tail(result.stderr, 2)})'
+    failure = USAGE_PROBE_FAILED + cause
+    record_usage_probe_problem(limit or failure)
+
+    return failure, limit
+
+
+def usage_probe():
+    """The probe as the usage gate reads it: an error text (a reached limit, else why there is no reading) or None."""
+    failure, limit = usage_probe_reading()
+
+    return limit or failure
 
 
 def usage_problem(limits, probe=True):
     """A usage window at or above its limit, or None. A stale reading is refreshed by a probe first; without `probe`
-    (the status) the last reading decides, and none is no problem."""
+    (the status) the last probe's stored problem explains a stale or missing reading, else the last reading decides,
+    and none is no problem."""
     usage = read_usage()
+    stale = not usage or time.time() - usage['at'] > USAGE_STALE_SECONDS
 
-    if probe and (not usage or time.time() - usage['at'] > USAGE_STALE_SECONDS):
+    if stale and probe:
         error = usage_probe()
 
         if error:
             return error
 
         usage = read_usage()
+    elif stale and (stored := usage_probe_problem()):
+        return stored['text']
 
     if not usage:
         return None
@@ -3933,6 +4010,11 @@ def command_status_verbose(show_all=False, probes=None):
     else:
         print('claude usage: unknown (the next stage probes it)')
 
+    stored = usage_probe_problem()
+
+    if stored and (not usage or time.time() - usage['at'] > USAGE_STALE_SECONDS):
+        print(f"usage probe: {int((time.time() - stored['at']) / 60)} min ago: {stored['text']}")
+
     parallel = live_parallel(limits, control)
     print(f"stages: {slots_held()} running of {parallel} (parallel {parallel}, ceiling {limits['slots']}: config "
           f"admission.slots) · kill switch {'ON (pipeline stop --clear)' if stop_flag() else 'off'} · "
@@ -5563,10 +5645,9 @@ def add_evidence(listed):
 
 def judge_argv():
     """The judging call: no tools but the answer's, no MCP server, no hook, no session kept."""
-    return [CLAUDE, '-p', '--model', STAGES['review']['model'], '--fallback-model', FALLBACK_MODEL, '--safe-mode',
-            '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*', '--json-schema', json.dumps(SWEEP_SCHEMA),
-            '--no-session-persistence', '--max-budget-usd', str(SWEEP_BUDGET_USD), '--output-format', 'stream-json',
-            '--verbose']
+    return [CLAUDE, '-p', '--model', STAGES['review']['model'], '--fallback-model', FALLBACK_MODEL,
+            *HOST_CALL_ISOLATION, '--json-schema', json.dumps(SWEEP_SCHEMA), '--no-session-persistence',
+            '--max-budget-usd', str(SWEEP_BUDGET_USD), '--output-format', 'stream-json', '--verbose']
 
 
 def kill_group(process):
@@ -7285,6 +7366,26 @@ def doctor_docker(loaded):
     return [('docker', False, (result.stderr.strip().splitlines() or [f'exit {result.returncode}'])[-1], fix)]
 
 
+def doctor_usage_probe(loaded):
+    """The usage gate's input, read live: one Haiku call on the host, which also shows that `claude` can answer here.
+    A reached limit is a PASS (the probe works). None while the kill switch is on: it stops every Claude call."""
+    fix = ('run claude -p hi on this host and fix what it reports; sign in with /login if it asks '
+           '(INSTALL: What you need)')
+
+    if not shutil.which(CLAUDE):
+        return [('usage probe', None, f'needs {CLAUDE} on PATH', None)]
+
+    if stop_flag():
+        return [('usage probe', None, 'kill switch on (pipeline stop --clear)', None)]
+
+    failure, limit = usage_probe_reading(DOCTOR_TIMEOUT_SECONDS)
+
+    if failure and not limit:
+        return [('usage probe', False, failure.removeprefix(USAGE_PROBE_FAILED), fix)]
+
+    return [('usage probe', True, limit or usage_windows(read_usage() or {}, time.time()) or 'no window reported', fix)]
+
+
 def changelog_sections(text):
     """CHANGELOG.md's `## ` sections keyed by the heading's first word (`Unreleased`, `v0.8.1`), each body stripped
     and running to the next `## ` heading. A body's gate lines are GATE_LINE.findall(body)."""
@@ -7568,15 +7669,15 @@ def doctor_upkeep_timer(loaded):
     return [(f'unit {UPKEEP_TIMER}', None, f'{detail}; nightly upkeep is off: {unmask}{enable}', None)]
 
 
-DOCTOR_CHECKS = (doctor_tools, doctor_kvm, doctor_docker, doctor_runner, doctor_kit, doctor_sbx_unit, doctor_linger,
-                 doctor_app_key, doctor_config, doctor_reserve, doctor_tick_service, doctor_tick_timer,
-                 doctor_upkeep_service, doctor_upkeep_timer)
+DOCTOR_CHECKS = (doctor_tools, doctor_kvm, doctor_docker, doctor_usage_probe, doctor_runner, doctor_kit,
+                 doctor_sbx_unit, doctor_linger, doctor_app_key, doctor_config, doctor_reserve, doctor_tick_service,
+                 doctor_tick_timer, doctor_upkeep_service, doctor_upkeep_timer)
 
 
 def command_doctor():
     """This install, in INSTALL's order: a PASS/FAIL line per check, a fix under each FAIL, then `N checks, K FAIL`.
-    Local only: no network and no sbx call. A future check that runs sbx calls sbx_host.guard() first (a client call
-    while sbx.service is down starts a daemon outside its caps)."""
+    One network call, the usage probe (doctor_usage_probe); no sbx call. A future check that runs sbx calls
+    sbx_host.guard() first (a client call while sbx.service is down starts a daemon outside its caps)."""
     try:
         loaded = adapter.load_config(), None
     except adapter.AdapterError as error:

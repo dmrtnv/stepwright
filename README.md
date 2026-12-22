@@ -53,7 +53,7 @@ The dollar caps are estimates at API prices, and "Spend can pass the cap"
 
 No stage starts while your weekly usage is at 80 % or more, or your five-hour usage is at 70 % or more
 (`admission` in the config). When Claude reports no five-hour window, only the weekly limit applies. To read your
-usage, the host makes one small Haiku call when the last reading is over 30 minutes old.
+usage, the host makes one small Haiku call when the last reading is over 30 minutes old, and at `pipeline doctor`.
 
 `pipeline deferred sweep` makes one call per finished feature with items to judge, with $5 and 10 minutes each.
 

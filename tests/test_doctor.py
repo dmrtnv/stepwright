@@ -1,6 +1,6 @@
 """`pipeline doctor`: one PASS/FAIL line per install check, a fix under each FAIL, a summary and its exit code. Fake
-systemctl, loginctl, docker and sbx answer from a state file on a bare PATH; git is the real one; HOME, the configs, the
-kit and the runner checkout are temp copies.
+systemctl, loginctl, docker, claude and sbx answer from a state file on a bare PATH; git is the real one; HOME, the
+configs, the state dir, the kit and the runner checkout are temp copies.
 
 Run: python3 -m unittest discover tests
 """
@@ -29,7 +29,7 @@ from test_core import fixture_kit  # noqa: E402
 
 REAL_GIT = shutil.which('git')
 EXAMPLE = TESTS.parent / 'examples/config.example.json'
-# Each fake answers from state.json beside its bin dir; sbx only records that it was called.
+# Each fake answers from state.json beside its bin dir; sbx only records that it was called, claude records its call.
 FAKES = {
     'systemctl': r'''
 args = sys.argv[1:]
@@ -63,13 +63,34 @@ with open(root / 'sbx-calls', 'a') as handle:
     handle.write(json.dumps(sys.argv[1:]) + '\n')
 sys.exit(1)
 ''',
-    'claude': '', 'node': '', 'jq': '', 'ssh-keygen': '',
+    'claude': r'''
+with open(root / 'claude-calls', 'a') as handle:
+    handle.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd()}) + '\n')
+time.sleep(state['claude'].get('sleep', 0))
+print(state['claude'].get('stdout', ''))
+print(state['claude'].get('stderr', ''), file=sys.stderr)
+sys.exit(state['claude'].get('exit', 0))
+''',
+    'node': '', 'jq': '', 'ssh-keygen': '',
 }
 HEADER = '#!{python}\nimport json, os, pathlib, pwd, sys, time\nroot = pathlib.Path(__file__).resolve().parent.parent\n' \
          "state = json.loads((root / 'state.json').read_text())\n"
+
+
+def stream(*events):
+    return '\n'.join(json.dumps(event) for event in events)
+
+
+def windows_event(status='allowed', **more):
+    return {'type': 'rate_limit_event', 'rate_limit_info': dict({'status': status, 'unifiedWindows': {
+        'seven_day': {'utilization': 0.53, 'resetsAt': 2e9}, 'five_hour': {'utilization': 0.04, 'resetsAt': 2e9}}},
+        **more)}
+
+
 GOOD_STATE = {'enabled': {'sbx.service': 'enabled', 'pipeline-tick.service': 'static', 'pipeline-tick.timer': 'enabled',
                           'pipeline-upkeep.service': 'static', 'pipeline-upkeep.timer': 'enabled'},
-              'active': True, 'linger': 'yes', 'docker': {'stdout': '29.8.1'}}
+              'active': True, 'linger': 'yes', 'docker': {'stdout': '29.8.1'},
+              'claude': {'stdout': stream(windows_event(), {'type': 'result', 'subtype': 'success'})}}
 
 
 def git(directory, *arguments):
@@ -87,6 +108,7 @@ class DoctorCase(unittest.TestCase):
         self.bin = self.base / 'bin'
         self.bin.mkdir()
         self.runner = self.base / 'runner'
+        self.logs = self.base / 'logs'
         self.kit = fixture_kit(self.base)
         self.pipeline_config = self.home / '.config/pipeline/config.json'
         self.host_config = self.home / '.config/sbx-host/config.json'
@@ -100,6 +122,9 @@ class DoctorCase(unittest.TestCase):
                         mock.patch.object(backend, 'HOME', self.home),
                         mock.patch.object(core, 'PIPELINE_DIR', self.runner),
                         mock.patch.object(adapter, 'CONFIG', self.pipeline_config),
+                        mock.patch.object(adapter, 'LOGS', self.logs),
+                        mock.patch.multiple(core, LOGS=self.logs, USAGE=self.logs / 'usage.json',
+                                            STOP_FLAG=self.logs / 'STOP'),
                         mock.patch.object(sbx_host, 'CONFIG', self.host_config),
                         mock.patch.object(backend, 'KIT', self.kit),
                         mock.patch('os.getgroups', return_value=[100, 108]),
@@ -155,6 +180,11 @@ class DoctorCase(unittest.TestCase):
             'app': {'id': 1, 'slug': 'acme-pipeline', 'privateKey': str(key or self.key), 'reviewer': 'alice'},
             'repos': {'acme/shop': '/tmp/shop'}}, **extra)))
 
+    def claude_calls(self):
+        path = self.base / 'claude-calls'
+
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
     def doctor(self, *arguments):
         out, err = io.StringIO(), io.StringIO()
 
@@ -196,7 +226,7 @@ class SummaryTest(DoctorCase):
         kit = [f'kit {item}/{entry.name}' for item in backend.KIT_ITEMS for entry in sorted((self.kit / item).iterdir())
                if entry.name != '__pycache__']
         self.assertEqual(labels, ['tool claude', 'tool node', 'tool git', 'tool jq', 'tool sbx',
-                                  'tool ssh-keygen', 'kvm group', 'docker',
+                                  'tool ssh-keygen', 'kvm group', 'docker', 'usage probe',
                                   'runner', *kit, 'unit sbx.service', 'linger', 'app key', 'config',
                                   'sbx-host reserve', 'unit pipeline-tick.service', 'unit pipeline-tick.timer',
                                   'unit pipeline-upkeep.service', 'unit pipeline-upkeep.timer'])
@@ -241,6 +271,17 @@ class SummaryTest(DoctorCase):
         self.assertEqual(listing(), before)
         line, _ = self.check('kit skills/plan-harden')
         self.assertIn(str(self.kit / 'skills/plan-harden'), line)
+
+    def test_the_real_state_dir_is_never_read_or_written(self):
+        """Not by comparing listings: an installed runner on this box writes there while the tests run."""
+        for state_path in (adapter.LOGS, core.LOGS, core.USAGE, core.STOP_FLAG):
+            self.assertTrue(state_path.is_relative_to(self.base), state_path)
+            self.assertFalse(state_path.is_relative_to(Path.home() / '.local/state'), state_path)
+
+        self.doctor()
+        self.assertEqual([call['cwd'] for call in self.claude_calls()], [str(self.logs)])
+        self.assertEqual(sorted(path.name for path in self.logs.iterdir()), ['usage.json'])
+        self.assertEqual(json.loads((self.logs / 'usage.json').read_text())['seven_day']['utilization'], 0.53)
 
 
 class ToolsTest(DoctorCase):
@@ -303,6 +344,62 @@ class DockerTest(DoctorCase):
         line, after = self.check('docker')
         self.assertTrue(line.startswith('FAIL  docker: '), line)
         self.assertEqual(after, f'      fix: {self.FIX}')
+
+
+class UsageProbeTest(DoctorCase):
+    FIX = ('run claude -p hi on this host and fix what it reports; sign in with /login if it asks '
+           '(INSTALL: What you need)')
+
+    def test_a_reading_passes_with_its_windows(self):
+        self.assertPass('usage probe', 'weekly 53% · 5h 4%')
+
+    def test_the_call_is_the_usage_gate_s_own(self):
+        self.doctor()
+        self.assertEqual([call['argv'] for call in self.claude_calls()], [core.usage_probe_argv()[1:]])
+        self.assertEqual(core.usage_probe_argv()[0], 'claude')
+
+    def test_a_failure_names_its_cause_and_the_fix(self):
+        self.change(claude={'exit': 1, 'stdout': stream({
+            'type': 'result', 'subtype': 'success', 'is_error': True, 'terminal_reason': 'prompt_too_long',
+            'api_error_status': 400, 'result': 'Prompt is too long · the request is ~213675 tokens (limit 200000)'})})
+        self.assertFail('usage probe', 'prompt_too_long: Prompt is too long · the request is ~213675 tokens '
+                                       '(limit 200000) (exit 1)', self.FIX)
+        self.assertEqual(self.doctor()[0], 1)
+        self.assertEqual(core.usage_probe_problem()['text'],
+                         'usage probe failed: prompt_too_long: Prompt is too long · the request is ~213675 tokens '
+                         '(limit 200000) (exit 1)')
+
+    def test_a_signed_out_claude_fails_with_what_it_printed(self):
+        self.change(claude={'exit': 1, 'stderr': 'Invalid API key · Please run /login'})
+        self.assertFail('usage probe', 'Invalid API key · Please run /login (exit 1)', self.FIX)
+
+    def test_no_answer(self):
+        self.change(claude={'sleep': 5})
+
+        with mock.patch.object(core, 'DOCTOR_TIMEOUT_SECONDS', 1):
+            self.assertFail('usage probe', 'no answer in 1 s', self.FIX)
+
+    def test_without_claude_it_is_skipped_and_the_tool_line_fails(self):
+        (self.bin / 'claude').unlink()
+        line, _ = self.check('usage probe')
+        self.assertEqual(line, 'SKIP  usage probe: needs claude on PATH')
+        self.assertFail('tool claude', 'not on PATH', 'install Claude Code and sign in (INSTALL: What you need)')
+
+    def test_a_reached_limit_passes(self):
+        self.change(claude={'exit': 1, 'stdout': stream(windows_event('rejected', rateLimitType='five_hour'))})
+        self.assertPass('usage probe', 'usage limit (five_hour) reached')
+        self.change(claude={'exit': 1, 'stdout': stream({'type': 'rate_limit_event', 'rate_limit_info': {
+            'status': 'rejected', 'rateLimitType': 'seven_day'}})})
+        self.assertPass('usage probe', 'usage limit (seven_day) reached')
+
+    def test_the_kill_switch_skips_it_without_a_call(self):
+        self.logs.mkdir()
+        (self.logs / 'STOP').write_text('now\n')
+        code, lines = self.doctor()
+        self.assertEqual(code, 0, '\n'.join(lines))
+        self.assertIn('SKIP  usage probe: kill switch on (pipeline stop --clear)', lines)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertFalse((self.logs / 'usage.json').exists())
 
 
 NEWEST = 'the newest local release tag (`pipeline update` moves to a newer one, if any)'

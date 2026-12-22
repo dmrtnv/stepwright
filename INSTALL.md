@@ -89,8 +89,9 @@ Stage VMs also get your `~/.claude/CLAUDE.md`, your `~/.claude/rules/` and your 
 machine](README.md#what-leaves-your-machine) lists everything that goes to Anthropic.
 
 **Check:** `pipeline help` lists the commands. If you get "command not found", add `~/.local/bin` to your `PATH`.
-Then run `pipeline doctor`: the `tool`, `kvm group`, `docker`, `runner` and `kit` lines PASS. The lines for later
-steps FAIL until you do those steps; each FAIL has a `fix:` line under it.
+Then run `pipeline doctor`: the `tool`, `kvm group`, `docker`, `usage probe`, `runner` and `kit` lines PASS. The
+lines for later steps FAIL until you do those steps; each FAIL has a `fix:` line under it. For the `usage probe`
+line, doctor makes one small Haiku call (about $0.01) with your `claude` sign-in.
 
 ## 3. Start the sandbox daemon
 

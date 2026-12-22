@@ -6002,6 +6002,18 @@ class GitHubDownTest(RunnerCase):
         self.assertEqual(len(self.green_pings()), 1)
 
 
+WINDOWS_EVENT = {'type': 'rate_limit_event', 'rate_limit_info': {'status': 'allowed', 'unifiedWindows': {
+    'seven_day': {'utilization': 0.42, 'resetsAt': 2e9}, 'five_hour': {'utilization': 0.1, 'resetsAt': 2e9}}}}
+# Hand-built from the fields of the result event a host with many MCP servers got: nothing else of that stream.
+PROMPT_TOO_LONG = {'type': 'result', 'subtype': 'success', 'is_error': True, 'terminal_reason': 'prompt_too_long',
+                   'api_error_status': 400,
+                   'result': 'Prompt is too long · the request is ~213675 tokens (limit 200000)'}
+
+
+def probe_stream(*events):
+    return '\n'.join(json.dumps(event) for event in events) + '\n'
+
+
 class AdmissionTest(RunnerCase):
     """Admission before every stage, the kill switch, and tick."""
 
@@ -6319,6 +6331,188 @@ class AdmissionTest(RunnerCase):
 
         with mock.patch.object(core, 'LOGS', state), mock.patch.object(core.subprocess, 'run', side_effect=run):
             self.assertIsNone(core.usage_probe())
+
+    def probe_answers(self, *answers):
+        """`subprocess.run` answers the host's `claude` calls from `answers`, in turn (the last one repeats): a
+        (exit code, stdout, stderr) or an exception to raise. Every other command runs for real. Returns the list the
+        `claude` calls are recorded in, as (argv, keyword arguments)."""
+        real, calls = subprocess.run, []
+
+        def run(argv, *arguments, **keywords):
+            if list(argv[:2]) != [core.CLAUDE, '-p']:
+                return real(argv, *arguments, **keywords)
+
+            calls.append((argv, keywords))
+            answer = answers[min(len(calls), len(answers)) - 1]
+
+            if isinstance(answer, BaseException):
+                raise answer
+
+            return subprocess.CompletedProcess(argv, *answer)
+
+        patch = mock.patch.object(core.subprocess, 'run', side_effect=run)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        return calls
+
+    def stored_problem(self):
+        return json.loads((self.fixture.base / 'logs/usage.json').read_text()).get('probe_problem')
+
+    def test_the_usage_probe_loads_nothing_of_the_host(self):
+        calls = self.probe_answers((0, probe_stream(WINDOWS_EVENT), ''))
+        self.assertIsNone(core.usage_probe())
+        argv, keywords = calls[0]
+        self.assertEqual(argv, ['claude', '-p', 'Reply with OK only.', '--model', 'claude-haiku-4-5-20251001',
+                                '--safe-mode', '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*',
+                                '--no-session-persistence', '--output-format', 'stream-json', '--verbose'])
+        self.assertEqual(argv, core.usage_probe_argv())
+        self.assertEqual(keywords['cwd'], str(self.fixture.base / 'logs'))
+        self.assertIs(keywords['stdin'], subprocess.DEVNULL)
+        self.assertEqual(keywords['timeout'], 180)
+
+    def test_the_sweep_and_the_probe_share_their_isolation_flags(self):
+        flags = list(core.HOST_CALL_ISOLATION)
+        self.assertEqual(flags, ['--safe-mode', '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*'])
+
+        for argv in (core.usage_probe_argv(), core.judge_argv()):
+            start = argv.index('--safe-mode')
+            self.assertEqual(argv[start:start + len(flags)], flags)
+            self.assertTrue(argv[start + len(flags)].startswith('--'), 'a flag ends the variadic --disallowedTools')
+
+    def test_a_failed_probe_names_the_result_event_s_cause(self):
+        self.probe_answers((1, probe_stream({'type': 'system', 'subtype': 'init'}, PROMPT_TOO_LONG), ''))
+        self.assertEqual(core.usage_probe(), 'usage probe failed: prompt_too_long: Prompt is too long · the request is '
+                                             '~213675 tokens (limit 200000) (exit 1)')
+
+    def test_a_failed_probe_falls_back_to_the_subtype_the_errors_and_stderr(self):
+        for answer, expected in (
+                ((1, probe_stream({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True,
+                                   'errors': ['Not logged in · Please run /login']}), 'ignored'),
+                 'error_during_execution: Not logged in · Please run /login (exit 1)'),
+                ((1, probe_stream({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': ''}),
+                  'warning\nfirst\nError: no credentials\n'), 'first Error: no credentials (exit 1)'),
+                ((2, '', 'error: unknown option --safe-mode\n'), 'error: unknown option --safe-mode (exit 2)'),
+                ((0, probe_stream({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'OK'}), ''),
+                 'no rate_limit_event in the stream (exit 0)'),
+                ((0, probe_stream({'type': 'rate_limit_event', 'rate_limit_info': {'status': 'allowed'}}), ''),
+                 'the rate_limit_event has no unifiedWindows (exit 0)'),
+                ((1, 'not json\n', ''), 'no rate_limit_event in the stream (exit 1)')):
+            with self.subTest(expected=expected), mock.patch.object(
+                    core.subprocess, 'run', return_value=subprocess.CompletedProcess([], *answer)):
+                self.assertEqual(core.usage_probe(), f'usage probe failed: {expected}')
+
+    def test_a_failed_probe_s_cause_is_one_printable_capped_line(self):
+        hostile = dict(PROMPT_TOO_LONG, result='too\x1b[31m long\rhidden\u202egnol\nsecond line')
+        self.probe_answers((1, probe_stream(hostile), ''), (1, probe_stream(dict(PROMPT_TOO_LONG, result='x' * 400)), ''))
+        self.assertEqual(core.usage_probe(),
+                         'usage probe failed: prompt_too_long: too [31m long hidden gnol second line (exit 1)')
+        self.assertEqual(core.usage_probe(), f"usage probe failed: {'prompt_too_long: ' + 'x' * 143}… (exit 1)")
+
+    def test_a_probe_that_cannot_run_or_never_answers_says_so_without_python_s_error(self):
+        self.probe_answers(FileNotFoundError(2, 'No such file or directory', 'claude'),
+                           subprocess.TimeoutExpired(['claude', '-p', 'secret argv'], 180))
+        self.assertEqual(core.usage_probe(), 'usage probe failed: cannot run claude: No such file or directory')
+        self.assertEqual(self.stored_problem()['text'],
+                         'usage probe failed: cannot run claude: No such file or directory')
+        self.assertEqual(core.usage_probe(), 'usage probe failed: no answer in 180 s')
+        self.assertEqual(self.stored_problem()['text'], 'usage probe failed: no answer in 180 s')
+
+    def test_a_failed_probe_stores_its_problem_and_keeps_the_last_reading(self):
+        self.usage(0.3, age=core.USAGE_STALE_SECONDS + 60)
+        before = core.read_usage()
+        self.probe_answers((1, probe_stream(PROMPT_TOO_LONG), ''), (0, probe_stream(WINDOWS_EVENT), ''))
+        failure = core.usage_probe()
+        stored = self.stored_problem()
+        self.assertEqual(stored['text'], failure)
+        self.assertAlmostEqual(stored['at'], time.time(), delta=5)
+        self.assertEqual(core.usage_probe_problem(), stored)
+        self.assertEqual({key: value for key, value in core.read_usage().items() if key != 'probe_problem'}, before,
+                         'the reading and its `at` are untouched: it still reads as stale')
+        self.assertIsNone(core.usage_probe(), 'a later probe with windows')
+        self.assertIsNone(self.stored_problem())
+        self.assertIsNone(core.usage_probe_problem())
+        self.assertEqual(core.read_usage()['seven_day']['utilization'], 0.42)
+
+    def test_a_fresh_reading_clears_the_stored_problem(self):
+        core.record_usage_probe_problem('usage probe failed: x (exit 1)')
+        self.assertEqual(self.stored_problem()['text'], 'usage probe failed: x (exit 1)')
+        core.write_usage({'seven_day': {'utilization': 0.3, 'resetsAt': time.time() + 86400}})
+        self.assertIsNone(self.stored_problem())
+        self.assertEqual(sorted(core.read_usage()), ['at', 'five_hour', 'seven_day'])
+
+    def test_a_stored_problem_alone_is_no_reading(self):
+        (self.fixture.base / 'logs/usage.json').unlink()
+        self.probe_answers((1, probe_stream(PROMPT_TOO_LONG), ''))
+        failure = core.usage_probe()
+        self.assertEqual(sorted(json.loads((self.fixture.base / 'logs/usage.json').read_text())), ['probe_problem'])
+        self.assertIsNone(core.read_usage(), 'no top-level `at`: the next tick probes again')
+        self.assertEqual(core.usage_probe_problem()['text'], failure)
+        self.assertEqual(core.usage_problem(adapter.DEFAULT_ADMISSION, probe=False), failure)
+
+    def test_a_reached_limit_without_windows_is_stored_as_the_limit(self):
+        self.usage(0.3, age=core.USAGE_STALE_SECONDS + 60)
+        self.probe_answers((1, probe_stream({'type': 'rate_limit_event', 'rate_limit_info': {
+            'status': 'rejected', 'rateLimitType': 'five_hour'}}), ''))
+        self.assertEqual(core.usage_probe(), 'usage limit (five_hour) reached')
+        self.assertEqual(self.stored_problem()['text'], 'usage limit (five_hour) reached')
+        self.assertEqual(core.usage_probe_reading(), (
+            'usage probe failed: the rate_limit_event has no unifiedWindows (exit 1)', 'usage limit (five_hour) reached'))
+
+    def test_a_failing_probe_queues_at_every_tick_and_the_status_names_its_cause(self):
+        failure = ('usage probe failed: prompt_too_long: Prompt is too long · the request is ~213675 tokens '
+                   '(limit 200000) (exit 1)')
+        self.usage(0.2, age=core.USAGE_STALE_SECONDS + 60)
+        core.mark(self.state(), 'ready', 'queued: x')
+        calls = self.probe_answers((1, probe_stream(PROMPT_TOO_LONG), ''), (1, probe_stream(PROMPT_TOO_LONG), ''),
+                                   (0, probe_stream(WINDOWS_EVENT), ''))
+        self.main('tick')
+        self.assertIn(f'tick: 1 queued ({failure})', self.output)
+        self.main('tick')
+        self.assertIn(f'tick: 1 queued ({failure})', self.output)
+        self.assertEqual(len(calls), 2, 'the stored problem never counts as a reading: every tick probes')
+        self.assertEqual(self.spawned, [], 'under both limits, and still nothing starts')
+        self.main('status')
+        self.assertEqual(len(calls), 2, 'the status never probes')
+        header = self.output.splitlines()[0]
+        self.assertIn('(stale)', header)
+        self.assertTrue(header.endswith(f'[stages queue: {failure}]'), header)
+        self.main('status', '-v')
+        self.assertIn(f'usage probe: 0 min ago: {failure}\n', self.output)
+        self.assertEqual(len(calls), 2)
+        self.main('tick')
+        self.assertEqual((len(calls), self.spawned), (3, [(REPO, FEATURE)]), self.output)
+        self.main('status')
+        self.assertNotIn('usage probe', self.output)
+        self.main('status', '-v')
+        self.assertNotIn('usage probe', self.output)
+
+    def test_a_fresh_reading_beside_a_stored_problem_shows_no_badge(self):
+        core.mark(self.state(), 'ready', 'queued: x')
+        core.record_usage_probe_problem('usage probe failed: x (exit 1)')
+        self.assertIsNotNone(core.usage_probe_problem(), 'a probe that lost its race with a stage left it')
+        self.assertIsNone(core.usage_problem(adapter.DEFAULT_ADMISSION, probe=False))
+        self.main('status')
+        self.assertNotIn('usage probe', self.output)
+        self.main('status', '-v')
+        self.assertNotIn('usage probe', self.output)
+
+    def test_a_stale_reading_over_its_limit_still_shows_the_probe_s_problem_first(self):
+        self.usage(0.95, age=core.USAGE_STALE_SECONDS + 60)
+        core.record_usage_probe_problem('usage probe failed: x (exit 1)')
+        self.assertEqual(core.usage_problem(adapter.DEFAULT_ADMISSION, probe=False), 'usage probe failed: x (exit 1)')
+
+    def test_the_header_keeps_the_probe_s_cause_at_120_columns(self):
+        write(self.fixture.base / 'logs/usage.json', json.dumps({
+            'at': time.time() - core.USAGE_STALE_SECONDS - 60,
+            'seven_day': {'utilization': 0.54, 'resetsAt': time.time() + 86400}}))
+        core.mark(self.state(), 'ready', 'queued: x')
+        self.probe_answers((1, probe_stream(PROMPT_TOO_LONG), ''))
+        core.usage_probe()
+        header = core.render(core.status_model(), width=120)[0]
+        self.assertEqual(core.text_width(header), 120)
+        self.assertIn('claude weekly 54% (stale)', header)
+        self.assertTrue(header.endswith('[stages queue: usage probe failed: prompt_too_long:…'), header)
 
     def test_a_repeated_queue_reason_does_not_grow_the_history(self):
         self.usage(0.82)

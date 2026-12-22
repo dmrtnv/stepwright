@@ -31,6 +31,14 @@ Each item is the status or message, then what you do.
 - `paused`, "gates red after 2 fix attempts": read the failures (`NN-gates.log`), fix the cause, re-run (2 more
   tries).
 - `ready`, "queued: …": nothing: tick retries when a slot, memory or usage frees up.
+- `ready`, "queued: usage probe failed: …", or the badge `[stages queue: usage probe failed: …]`: the host's
+  `claude` gave no usage reading, so no stage starts. The text names the cause; `pipeline status -v` shows all of it
+  in its `usage probe:` line.
+  - Run `pipeline doctor` and read its `usage probe` line. It makes the same call.
+  - "cannot run claude" or a sign-in message: run `claude -p hi` on the host and fix what it reports.
+  - "usage probe gave no usage (exit 1: )": an older runner, whose probe loaded the host's MCP servers:
+    `pipeline update`.
+  - Tick probes again every 5 minutes, and stages start once a probe gives a reading.
 - `ready`, "queued: held (pipeline start <name>)" / "after <other> …" / "drained"; `held: by you` /
   `held: after <other>` in `-v`: yours: `pipeline start <name>` (or `pipeline start` for a drain); an `--after`
   releases itself when the other merges (`next:` says which).

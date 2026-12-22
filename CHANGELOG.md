@@ -6,6 +6,31 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** no (only host calls changed: the usage probe and doctor).
+
+### Added
+
+- `pipeline doctor` has a `usage probe` line. It makes the usage gate's own Haiku call (about $0.01 and 2 seconds)
+  and shows the usage it read, so a host whose `claude` cannot answer shows up here, not as a feature that never
+  starts.
+  - Doctor now needs the network for this one line. `pipeline update` ends with doctor, so it makes the call too,
+    and offline it exits 1 at that last step.
+  - A reached usage limit is a PASS: the probe works.
+  - While the kill switch is on, the line is a SKIP and no call is made.
+
+### Fixed
+
+- No stage started on a host whose Claude Code has many MCP servers, such as claude.ai connectors or plugins. Every
+  tick logged `usage probe gave no usage (exit 1: )`. The usage probe loaded every MCP tool's definition, its
+  request passed the model's limit, and it gave no usage reading. The probe now loads no MCP server, tool, hook,
+  plugin or `CLAUDE.md` of the host, like the deferred sweep's call.
+- A usage probe that fails now names its cause in the tick line, in the step's `queued:` reason and in the sweep's
+  refusal: `usage probe failed: prompt_too_long: Prompt is too long … (exit 1)`. Before, only stderr was shown, and
+  it can be empty.
+- `pipeline status` shows the cause as a badge, `[stages queue: usage probe failed: …]`, while a feature is queued
+  and the usage reading is stale or missing. `pipeline status -v` has a `usage probe:` line with the cause and its
+  age. Before, the status showed only `(stale)`.
+
 ## v0.21.2 - 2026-12-17
 
 **Rerun the gate:** no (only a test changed).
