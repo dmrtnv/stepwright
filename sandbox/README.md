@@ -92,7 +92,11 @@ Verified by probes (2026-09-30, sbx 0.46.0; the runner relies on each):
   (result `error_during_execution`).
 - `sbx cp` out of a VM copies a symlink as a symlink and a fifo as a fifo; a missing path exits 1 ("not found in
   container") ⇒ copy-out goes to a fresh temp dir and reads regular files only (O_NOFOLLOW, size cap).
-- A host Haiku call (`--tools '' --no-session-persistence`, ~$0.015) emits `rate_limit_event.unifiedWindows`.
+- A host Haiku call (`--safe-mode --tools '' --strict-mcp-config --disallowedTools 'mcp__*' --no-session-persistence`,
+  ~$0.01, 2 s) emits `rate_limit_event.unifiedWindows`. `--tools ''` alone is not enough (2026-12-22, claude
+  2.1.355): it removes the built-in tools only, `ToolSearch` among them, so every MCP tool's definition loads
+  upfront. On a host with 6 MCP servers and 187 tools the request passed 200,000 tokens: the call failed with
+  `prompt_too_long`, exit 1 and an empty stderr, and gave no `rate_limit_event`.
 - The App token (repo-scoped) reads rules, PRs (`mergeable`), reviews and comments, GraphQL, check runs and job
   logs (a redirect fetched without the token): `pipeline prove-app`. The writes (draft PR, comment, ready flip,
   review request) are exercised by `pipeline prove-gate`.

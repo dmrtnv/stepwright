@@ -306,6 +306,8 @@ For `images.tar`, load it in setup before the first pull:
 - Set up an install: `pipeline init` (links, config skeletons and user units with caps sized from `/proc`; never
   overwrites a file or link, never starts a unit; `pipeline update` runs it).
 - Check the install: `pipeline doctor` (a PASS/FAIL line per check, a fix under each FAIL; exits 1 on any FAIL).
+  Its `usage probe` line makes the usage gate's Haiku call (about $0.01; its one network call; a SKIP while the
+  kill switch is on).
 - Update the runner: `pipeline update [<tag>]` (fetches the tags, refuses while a stage runs or starts, verifies the
   tag against the installed checkout's `.github/allowed_signers`, checks out the newest release tag or `<tag>` and
   says it verified it, runs init and doctor, and prints the Rerun the gate line of each release it adds or undoes; a
@@ -358,6 +360,10 @@ For `images.tar`, load it in setup before the first pull:
     written from every stage's `rate_limit_event`; a window an event omits is kept, with its own reading time,
     until it resets; older than 30 min ⇒ a one-token Haiku probe refreshes it, so your manual use counts). Status
     shows only the windows Claude reports.
+    - The probe loads nothing of the host: no MCP server, tool, hook, plugin or `CLAUDE.md`.
+    - A probe that gives no reading queues the step with its cause, "queued: usage probe failed: <cause>", and the
+      next tick probes again. The file keeps the cause (`probe_problem`) until a reading arrives, so the status can
+      show it without a probe of its own.
   - Then the run claims the VM's reserve (`sbx_host.claim`): kept while its VM is stopped between stages, moved to
     the next step's VM, given back when the run ends, so a CI VM never takes a stage's memory between its stages.
   - Failing ⇒ step `ready`, "queued: <why>" (pinged once per reason, low priority; never for busy stage slots), the

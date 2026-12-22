@@ -8,6 +8,7 @@ Run: python3 -m unittest tests/test_docs.py
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -362,6 +363,15 @@ class Cost(unittest.TestCase):
         self.assertIn('Opus 5.5 (`claude-opus-5-5`)', self.readme)
         self.assertEqual(core.FALLBACK_MODEL, 'claude-sonnet-5-5')
         self.assertIn('falls back to Sonnet 5.5', self.readme)
+
+
+class HostCalls(unittest.TestCase):
+    def test_the_sandbox_readme_names_the_probe_s_flags_as_the_code_builds_them(self):
+        argv = core.usage_probe_argv()
+        flags = shlex.join(argv[argv.index('--model') + 2:argv.index('--output-format')])
+        self.assertEqual(flags, "--safe-mode --tools '' --strict-mcp-config --disallowedTools 'mcp__*' "
+                                '--no-session-persistence')
+        self.assertIn(f'A host Haiku call (`{flags}`', ' '.join(read('sandbox/README.md').split()))
 
 
 class CacheRecipe(unittest.TestCase):
