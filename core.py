@@ -1332,9 +1332,10 @@ def has_terminal():
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def login_steps():
+def login_steps(listed):
     """(paused, owners): the steps paused on the login as (repo, feature, step id, VM), and {VM: (repo, feature)}
-    for every step of every feature. A feature folder that cannot be read is named and left out."""
+    for every step of every feature. A feature folder that cannot be read is named, and owns every listed VM that
+    carries its prefix, so its run lock still keeps them out."""
     paused, owners = [], {}
 
     for repo, feature in adapter.all_features():
@@ -1347,6 +1348,9 @@ def login_steps():
                     paused.append((repo, feature, step.id, name))
         except ERRORS as error:
             print(f'pipeline login: {error}; its steps are left as they are', file=sys.stderr)
+            prefix = f'pl-{adapter.short(repo)}-{feature}-'.lower()
+            owners.update({name: (repo, feature) for name in listed if name.startswith(prefix)
+                           and name not in owners})
 
     return paused, owners
 
@@ -1504,7 +1508,7 @@ def sign_in_and_requeue(argv):
         print(error, file=sys.stderr)
         return 1
 
-    paused, owners = login_steps()
+    paused, owners = login_steps(listed)
     free = [name for name in listed if name not in owners or not locked(run_lock(*owners[name]))]
     paused_vms = [name for _, _, _, name in paused if name in free]
 

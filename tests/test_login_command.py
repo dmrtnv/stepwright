@@ -367,6 +367,8 @@ class LocksTest(LoginCommandCase):
             self.assertLess(time.monotonic(), deadline, 'the holder never took the lock')
             time.sleep(0.05)
 
+        return holder
+
     def test_a_feature_whose_run_holds_its_lock_is_skipped_and_named(self):
         self.pause_on_login(FEATURE)
         self.hold(core.run_lock(REPO, FEATURE))
@@ -375,6 +377,16 @@ class LocksTest(LoginCommandCase):
         self.assertNotIn(SANDBOX, [probe['vm'] for probe in self.probe_calls()], 'its VM is never signed in through')
         self.assertEqual(self.state()['status'], 'paused')
         self.assertIn('claude login: works in pl-login-', self.output)
+
+    def test_a_held_feature_that_cannot_be_read_keeps_its_vms_out(self):
+        self.pause_on_login(FEATURE)
+        write(self.fixture.plans / FEATURE / '01-dup/brief.md', '# 01 Dup (brief)\n')
+        self.hold(core.run_lock(REPO, FEATURE))
+        stops = len(self.stops())
+        self.main('login')
+        self.assertIn('step numbers used twice', self.errors)
+        self.assertNotIn(SANDBOX, [probe['vm'] for probe in self.probe_calls()], 'its VM is never signed in through')
+        self.assertEqual(len(self.stops()), stops)
 
     def test_a_vm_found_running_is_never_stopped(self):
         self.pause_on_login(FEATURE)
