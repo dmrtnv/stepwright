@@ -25,14 +25,18 @@ What changed for you in each release, newest first. Each release says whether to
   fewer remain, so you can sign in again before stages stop. Doctor shows the line as PASS while the date is ahead
   and as SKIP while it is unknown, so `pipeline update` still exits 0.
   [docs/troubleshooting.md](docs/troubleshooting.md#claude-login) has what each form means and how to sign in again.
+- `pipeline login [<vm>]` replaces the hand steps after "Claude login ended". Run it in a terminal. It probes the
+  login in a sandbox and, when refused, opens `claude` there for `/login`. It stores the end date, copies the
+  placeholder credentials file into each other VM the refusal cleared, and requeues every step paused on the login.
+  A held feature stays held. It exits 1 when a paused step could not be repaired, and names that step, even though
+  the login works. A feature folder named `login` is now skipped, like every other command name: rename it.
 
 ### Fixed
 
 - A stage whose Claude login had ended was retried once, then paused as `plan crash: success: Failed to
   authenticate…`. It now pauses at once as `Claude login ended`, with one ping. `pipeline status -v` shows its
-  `fix:` line: log in inside the step's VM (`sbx exec -it <vm> -- claude`, `/login`, `/exit`), then
-  `pipeline <feature> --detach`. [docs/troubleshooting.md](docs/troubleshooting.md) has the steps, and how to copy
-  the login to another VM it cleared.
+  `fix:` line, `fix: pipeline login`. [docs/troubleshooting.md](docs/troubleshooting.md) also keeps the hand steps,
+  and how to copy the login to another VM it cleared.
 
 ## v0.22 - 2026-12-22
 

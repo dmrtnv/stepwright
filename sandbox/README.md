@@ -39,6 +39,8 @@ From the docs and issues (2026-09-29, sbx 0.46.0):
 - `sbx cp` needs absolute sandbox paths. `sbx rm` needs `--force` non-interactively.
 - `--clone` exposes the source repo read-only at `/run/sandbox/source` ⇒ clone from the runner's clean clone only.
 - Claude subscription: `/login` inside the sandbox, token held host-side (docs); in-sandbox OAuth flaky (sbx #626).
+  The login lasts about four weeks (at most 30 days from the sign-in) ⇒ `pipeline login` signs in again through one
+  VM.
 - sbx's daemon auto-stops a VM 30 s after its last exec session disconnects (`daemon.log` "auto-stopped runtime
   after last session disconnected", 0.46.0, 2026-09-30).
 - Killing `sbx exec` does not kill the VM process (until that auto-stop) ⇒ the runner `sbx stop`s its VMs after each stage and at exit, and a
@@ -63,7 +65,8 @@ From the docs and issues (2026-09-29, sbx 0.46.0):
   outside the unit's caps. A call with `--force` printed "restarting (--force)" in the daemon's journal and replaced
   it (seen with 0.56.0, not reproduced).
 - Claude login is a global host-side sbx secret; the VM only holds `…proxy-managed` placeholders, and the proxy swaps
-  any Anthropic key for yours. Kit writes `settings.json` with `bypassPermissions` ⇒ the runner replaces it.
+  any Anthropic key for yours. A refused login clears that VM's `~/.claude/.credentials.json` ⇒ `pipeline login`
+  copies a placeholder-only file back from the VM it signed in through. Kit writes `settings.json` with `bypassPermissions` ⇒ the runner replaces it.
 - Docker Hub layers come from `production.cloudfront.docker.com`; the auto-start banner goes to stderr.
 
 Verified by probes (2026-09-30, sbx 0.46.0; the runner relies on each):

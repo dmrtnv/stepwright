@@ -62,8 +62,16 @@ Each item is the status or message, then what you do.
   `pipeline <name> --detach`.
 - `ready`, "… limit until <time>": nothing: tick resumes after the reset.
 - `paused`, "Claude login ended": the Claude login that sbx holds for every VM has ended. It ends about every four
-  weeks. The step is not retried. The `fix:` line in `pipeline status -v` names the step's VM.
-  1. Log in inside that VM: `sbx exec -it <vm> -- claude`, then `/login` in the browser, then `/exit`.
+  weeks. The step is not retried.
+  1. Run `pipeline login` in a terminal. It opens a Claude session in a sandbox: type `/login`, sign in in the
+     browser, then `/exit`. It then repairs every VM the refusal cleared and requeues each paused step.
+  2. Check: it prints `claude login: works in <vm>`, a `requeued` line per step, and the new end date. Tick resumes
+     each step in the same session.
+  - It says "The login still does not work": signing in inside a sandbox is sometimes flaky. Run the
+    `pipeline login <vm>` it names, to sign in through another VM.
+  - It names a step it left paused: a run held that feature, or the copy failed. Run `pipeline login` again.
+- If `pipeline login` cannot sign in, do it by hand:
+  1. Log in inside the step's VM: `sbx exec -it <vm> -- claude`, then `/login` in the browser, then `/exit`.
   2. Resume the step: `pipeline <name> --detach`. It resumes the same session.
   - Another step paused on it too: the refusal cleared the saved credentials in its VM. Copy the file from the VM
     you logged in through, probe, then resume:
@@ -132,10 +140,13 @@ shows its first day.
 - `ends <date> (N days)`: nothing to do yet. Doctor shows it as PASS, even in the last 5 days.
 - The ping "Claude login ends <date> (N days): sign in again before then" arrives once, high priority, when 5 days or
   fewer remain. A ping ntfy lost is not sent again: `status -v` and doctor still show the date. Sign in again before
-  the date:
+  the date (`pipeline login` opens no session while the login works):
   1. Pick a step VM with stages left: `sbx ls` lists them.
   2. Run `sbx exec -it <vm> -- claude`, then `/login` in the browser, then `/exit`.
-  3. Check: after that VM's next stage start, the line shows a later date.
+  3. Run `pipeline login <vm>` with that VM. It reads and stores the new date.
+  4. Check: the `claude login` line it prints shows a later date.
+- `ends about <date> (N days)`: `pipeline login` signed you in, but the date could not be read. It stored 27 days
+  from the sign-in as an estimate. The next stage start that reads a date replaces it.
 - `<date> has passed (renewed since, or ended)`: while stages still run, the login was renewed and no stage has read
   the new date yet. A stage that pauses as "Claude login ended" means it did end: follow that entry under
   [Status and messages](#status-and-messages).
