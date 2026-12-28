@@ -25,10 +25,10 @@ PIPELINE_DIR = Path(__file__).resolve().parent
 AGENT_DOMAINS = ('anthropic.com', 'claude.ai', 'claude.com')  # kit rules outside these are denied per sandbox
 LEAK_PROBE = 'https://example.com'
 STAGE_ENV = {
-    'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-5',
-    'ANTHROPIC_DEFAULT_SONNET_MODEL': 'claude-sonnet-5-5',
-    'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'claude-haiku-4-5-20251001',
-    'CLAUDE_CODE_SUBAGENT_MODEL': 'claude-sonnet-5-5',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-6',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL': 'claude-sonnet-5-6',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'claude-haiku-5-5',
+    'CLAUDE_CODE_SUBAGENT_MODEL': 'claude-sonnet-5-6',
     'CLAUDE_CODE_SUBAGENT_MODEL_FORCE': '1',
 }
 KIT = PIPELINE_DIR / 'kit'  # the stage skills and agents every VM gets, so a stage runs the checked-out tag's

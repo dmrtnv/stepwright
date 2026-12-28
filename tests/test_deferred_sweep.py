@@ -48,7 +48,7 @@ for step in (runs[min(previous, len(runs) - 1)] if runs else []):
 '''
 
 INIT = {'type': 'system', 'subtype': 'init', 'tools': ['StructuredOutput'], 'mcp_servers': [],
-        'model': 'claude-opus-5-5'}
+        'model': 'claude-opus-5-6'}
 
 
 def rate_limit(weekly=0.3):
@@ -129,7 +129,7 @@ class JudgeTest(JudgeCase):
         self.assertEqual(self.judge(prompt), ([answer('01.1', 'needs_owner')], 0.25))
         call, = self.calls()
         self.assertEqual(call['argv'], [
-            '-p', '--model', 'claude-opus-5-5', '--fallback-model', 'claude-sonnet-5-5', '--safe-mode', '--tools', '',
+            '-p', '--model', 'claude-opus-5-6', '--fallback-model', 'claude-sonnet-5-6', '--safe-mode', '--tools', '',
             '--strict-mcp-config', '--disallowedTools', 'mcp__*', '--json-schema', json.dumps(core.SWEEP_SCHEMA),
             '--no-session-persistence', '--max-budget-usd', '5', '--output-format', 'stream-json', '--verbose'])
         self.assertEqual(call['stdin'], prompt)

@@ -359,10 +359,16 @@ class Cost(unittest.TestCase):
                       ' '.join(self.readme.split()))
 
     def test_models(self):
-        self.assertEqual({caps['model'] for caps in core.STAGES.values()}, {'claude-opus-5-5'})
-        self.assertIn('Opus 5.5 (`claude-opus-5-5`)', self.readme)
-        self.assertEqual(core.FALLBACK_MODEL, 'claude-sonnet-5-5')
-        self.assertIn('falls back to Sonnet 5.5', self.readme)
+        self.assertEqual({caps['model'] for caps in core.STAGES.values()}, {'claude-opus-5-6'})
+        self.assertIn('Opus 5.6 (`claude-opus-5-6`)', self.readme)
+        self.assertEqual(core.FALLBACK_MODEL, 'claude-sonnet-5-6')
+        self.assertIn('falls back to Sonnet 5.6', self.readme)
+        self.assertEqual(core.USAGE_PROBE_MODEL, 'claude-haiku-5-5')
+        self.assertEqual({key: value for key, value in backend.STAGE_ENV.items() if key.endswith('_MODEL')},
+                         {'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-6',
+                          'ANTHROPIC_DEFAULT_SONNET_MODEL': 'claude-sonnet-5-6',
+                          'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'claude-haiku-5-5',
+                          'CLAUDE_CODE_SUBAGENT_MODEL': 'claude-sonnet-5-6'})
 
 
 class HostCalls(unittest.TestCase):

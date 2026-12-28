@@ -33,7 +33,7 @@ only. Unattended use of a subscription is a gray area. Read the sources and deci
 
 ### Cost
 
-Every stage is a Claude Code session on Opus 5.5 (`claude-opus-5-5`). It falls back to Sonnet 5.5 when Opus is
+Every stage is a Claude Code session on Opus 5.6 (`claude-opus-5-6`). It falls back to Sonnet 5.6 when Opus is
 overloaded. Each session has a time cap and a dollar cap:
 - plan: 3 h, $40
 - implement: 5 h, $60

@@ -1277,20 +1277,20 @@ class RunnerTest(RunnerCase):
         argv = ' '.join(implement['argv'])
 
         for expected in ('--permission-mode auto', '--permission-prompts none', '--session-id', '--json-schema',
-                         '--output-format stream-json', '--model claude-opus-5-5 --effort medium',
-                         '--fallback-model claude-sonnet-5-5', '--max-budget-usd 60',
+                         '--output-format stream-json', '--model claude-opus-5-6 --effort medium',
+                         '--fallback-model claude-sonnet-5-6', '--max-budget-usd 60',
                          f'--add-dir {self.vm_step().parent}', 'throwaway sandbox VM', '## This stage',
                          f'Step dir: {self.vm_step()}', 'check: `pnpm check`'):
             self.assertIn(expected, argv)
 
         for call, expected in zip(calls, ('high', 'medium', 'high', 'medium')):
-            self.assertIn(f'--model claude-opus-5-5 --effort {expected}', ' '.join(call['argv']), call['name'])
+            self.assertIn(f'--model claude-opus-5-6 --effort {expected}', ' '.join(call['argv']), call['name'])
 
         self.assertEqual({key: implement['env'][key] for key in ('ANTHROPIC_DEFAULT_OPUS_MODEL',
                                                                   'CLAUDE_CODE_SUBAGENT_MODEL_FORCE',
                                                                   'HEAVY_MIN_FREE_GB', 'GIT_EDITOR',
                                                                   'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS')},
-                         {'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-5', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE': '1',
+                         {'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-6', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE': '1',
                           'HEAVY_MIN_FREE_GB': '0', 'GIT_EDITOR': 'true', 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS': '1'})
         pnpm = self.pnpm_calls()
         self.assertEqual(pnpm.count('install --frozen-lockfile'), 1, 'setup runs once per sandbox')
@@ -2012,7 +2012,7 @@ class RunnerTest(RunnerCase):
         self.script({'thing-01-plan': [{'model': 'claude-fable-5-1'}]})
         self.main(FEATURE)
         self.assertEqual(self.state()['status'], 'paused')
-        self.assertIn("ran on 'claude-fable-5-1', not 'claude-opus-5-5'", self.state()['reason'])
+        self.assertIn("ran on 'claude-fable-5-1', not 'claude-opus-5-6'", self.state()['reason'])
 
     def test_revise_resumes_the_plan_session_with_the_feedback_prompt(self):
         self.happy_path(**{'thing-01-plan': [PLAN_ASKS, {'run': ["echo '# Plan v2' > {step}/plan.md"]}]})
@@ -6313,7 +6313,7 @@ class AdmissionTest(RunnerCase):
             self.assertIsNone(core.usage_probe())
 
         argv = run.call_args.args[0]
-        self.assertEqual(argv[argv.index('--model') + 1], 'claude-haiku-4-5-20251001')
+        self.assertEqual(argv[argv.index('--model') + 1], 'claude-haiku-5-5')
         self.assertIn('--no-session-persistence', argv)
         self.assertEqual(core.read_usage()['seven_day']['utilization'], 0.42)
 
@@ -6363,7 +6363,7 @@ class AdmissionTest(RunnerCase):
         calls = self.probe_answers((0, probe_stream(WINDOWS_EVENT), ''))
         self.assertIsNone(core.usage_probe())
         argv, keywords = calls[0]
-        self.assertEqual(argv, ['claude', '-p', 'Reply with OK only.', '--model', 'claude-haiku-4-5-20251001',
+        self.assertEqual(argv, ['claude', '-p', 'Reply with OK only.', '--model', 'claude-haiku-5-5',
                                 '--safe-mode', '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*',
                                 '--no-session-persistence', '--output-format', 'stream-json', '--verbose'])
         self.assertEqual(argv, core.usage_probe_argv())
@@ -8268,7 +8268,7 @@ class ExtrasTest(RunnerCase):
     def test_log_prints_the_current_steps_tool_calls_and_follows_new_lines(self):
         workspace = str(adapter.clone_path(REPO))
         log = core.state_dir(REPO, FEATURE) / '01-implement.log'
-        events = [{'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-5'},
+        events = [{'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'},
                   {'type': 'assistant', 'timestamp': '2026-10-02T18:51:34Z', 'message': {'content': [
                       {'type': 'text', 'text': 'x'},
                       {'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'pnpm test\n  --run'}}]}},
@@ -8280,7 +8280,7 @@ class ExtrasTest(RunnerCase):
         self.assertEqual(self.main('log', FEATURE), 0, self.errors)
         clock = time.strftime('%H:%M', time.localtime(core.parse_iso('2026-10-02T18:51:34Z')))
         later = time.strftime('%H:%M', time.localtime(core.parse_iso('2026-10-02T18:52:00Z')))
-        self.assertEqual(self.output, f'== {FEATURE} 01-implement.log\n      session start (claude-opus-5-5)\n'
+        self.assertEqual(self.output, f'== {FEATURE} 01-implement.log\n      session start (claude-opus-5-6)\n'
                                       f'{clock} Bash pnpm test --run\n{later} Edit src/a.ts\n      result done: Built it.\n')
         reader = core.log_reader(log, workspace)
         self.assertEqual(len(reader()), 4)
