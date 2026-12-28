@@ -3,8 +3,12 @@ and doctor, and warned about once by tick when 5 days or fewer remain.
 
 Run: python3 -m unittest discover tests
 """
+import datetime
+import contextlib
 import errno
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -25,6 +29,13 @@ EMAIL = 'someone.private@example.com'
 
 def local_noon(year, month, day, hour=12):
     return time.mktime((year, month, day, hour, 0, 0, 0, 0, -1))
+
+
+def noon_in(days):
+    """Local noon `days` calendar days from today, so a DST change in between never shifts the day count."""
+    day = datetime.date.today() + datetime.timedelta(days=days)
+
+    return local_noon(day.year, day.month, day.day)
 
 
 NOW = local_noon(2026, 12, 28)
@@ -50,6 +61,23 @@ class LoginCase(RunnerCase):
 
     def store(self, **record):
         write(self.login_path(), json.dumps(record))
+
+    @contextlib.contextmanager
+    def held_lock(self):
+        """Another process holds the login lock until the block ends."""
+        lock = self.fixture.base / 'logs/claude-login.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(['flock', str(lock), 'sleep', '60'], start_new_session=True)
+        self.addCleanup(lambda: holder.poll() is None and os.killpg(holder.pid, signal.SIGKILL))
+        deadline = time.monotonic() + 10
+
+        while subprocess.run(['flock', '-n', str(lock), 'true']).returncode == 0:
+            self.assertLess(time.monotonic(), deadline, 'the holder never took the lock')
+            time.sleep(0.05)
+
+        yield
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait()
 
 
 class StageStartReadTest(LoginCase):
@@ -92,6 +120,30 @@ class StageStartReadTest(LoginCase):
             self.assertEqual(self.login_path().read_bytes(), before, label)
 
 
+class ResumeReadTest(LoginCase):
+    def test_a_resumed_stage_reads_the_date_again_and_a_done_one_does_not(self):
+        self.happy_path()
+        self.assertEqual(self.main(FEATURE, '--until', 'plan'), 0, self.output)
+        ends = int(time.time()) + 29 * DAY
+        self.auth(iso(ends))
+        state = {'results': {}, 'started': {'plan': 1000}}
+        context = {'name': SANDBOX}
+        read = ['exec', SANDBOX, '--', 'claude', 'auth', 'status', '--json']
+
+        with mock.patch.object(core, 'run_stage') as run_stage, mock.patch.object(core, 'save_state'):
+            core.ensure_stage(state, 'plan', context, 'prompt')
+            self.assertEqual(self.stored()['ends'], ends)
+            self.auth(iso(ends + 30 * DAY))
+            core.ensure_stage(state, 'plan', context, 'prompt')
+            self.assertEqual(self.stored()['ends'], ends + 30 * DAY)
+            state['results']['plan'] = {'status': 'done'}
+            core.ensure_stage(state, 'plan', context, 'prompt')
+
+        self.assertEqual(state['started'], {'plan': 1000}, 'a resume keeps the first start')
+        self.assertEqual(run_stage.call_count, 2)
+        self.assertEqual(self.sbx_calls().count(read), 3, 'the first run read once, the two resumes once each')
+
+
 class ForwardOnlyTest(LoginCase):
     def test_an_earlier_read_changes_nothing_and_a_later_one_keeps_the_warning_mark(self):
         ends = int(time.time()) + 20 * DAY
@@ -106,15 +158,12 @@ class ForwardOnlyTest(LoginCase):
         self.assertGreater(record['at'], 100)
 
     def test_a_writer_waits_for_the_lock(self):
-        lock = self.fixture.base / 'logs/claude-login.lock'
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        holder = subprocess.Popen(['flock', str(lock), 'sleep', '1.5'], start_new_session=True)
-        self.addCleanup(holder.kill)
-        time.sleep(0.5)
-        writer = threading.Thread(target=core.record_login_end, args=(int(time.time()) + 20 * DAY,))
-        writer.start()
-        time.sleep(0.4)
-        self.assertFalse(self.login_path().exists(), 'written while another process held the lock')
+        with self.held_lock():
+            writer = threading.Thread(target=core.record_login_end, args=(int(time.time()) + 20 * DAY,))
+            writer.start()
+            time.sleep(0.4)
+            self.assertFalse(self.login_path().exists(), 'written while another process held the lock')
+
         writer.join(10)
         self.assertFalse(writer.is_alive())
         self.assertTrue(self.login_path().exists())
@@ -153,7 +202,7 @@ class StatusLineTest(LoginCase):
     def test_status_shows_the_line_right_after_the_usage_line(self):
         self.assertEqual(self.status_lines(),
                          'claude login: end date unknown (read at a stage start in the VM the login ran in)')
-        ends = time.time() + 29 * DAY
+        ends = noon_in(29)
         self.store(ends=ends, at=time.time(), estimate=False)
         day = time.strftime('%Y-%m-%d', time.localtime(ends - 3 * DAY))
         self.assertEqual(self.status_lines(), f'claude login: ends {day} (26 days)')
@@ -176,7 +225,7 @@ class WarningTest(LoginCase):
 
     def ends_in(self, days_left):
         """A stored end date whose earliest day is `days_left` days away."""
-        return int(time.time()) + (days_left + 3) * DAY
+        return int(noon_in(days_left + 3))
 
     def message(self, ends, days):
         day = time.strftime('%Y-%m-%d', time.localtime(ends - 3 * DAY))
@@ -206,11 +255,11 @@ class WarningTest(LoginCase):
         ends = self.ends_in(3)
         self.store(ends=ends, at=time.time(), estimate=False)
         self.main('tick')
-        core.record_login_end(ends + DAY)
+        core.record_login_end(int(noon_in(7)))
         self.main('tick')
         self.main('tick')
         self.assertEqual(self.login_pings(), [('claude login', self.message(ends, 3), 'high'),
-                                              ('claude login', self.message(ends + DAY, 4), 'high')])
+                                              ('claude login', self.message(int(noon_in(7)), 4), 'high')])
 
     def test_no_ping_far_ahead_or_for_a_passed_date(self):
         self.store(ends=self.ends_in(9), at=time.time(), estimate=False)
@@ -227,6 +276,22 @@ class WarningTest(LoginCase):
         self.assertEqual(len(self.login_pings()), 1)
         self.assertIn('tick: kill switch on, nothing started', self.output)
         self.assertEqual(self.spawned, [])
+
+    def test_the_warning_waits_for_the_lock_and_keeps_a_later_date_stored_meanwhile(self):
+        self.store(ends=self.ends_in(3), at=time.time(), estimate=False)
+        later = self.ends_in(4)
+
+        with self.held_lock():
+            warner = threading.Thread(target=core.warn_login_end)
+            warner.start()
+            time.sleep(0.4)
+            self.assertNotIn('warned_ends', self.stored(), 'written while another process held the lock')
+            self.store(ends=later, at=time.time(), estimate=False)
+
+        warner.join(10)
+        self.assertFalse(warner.is_alive())
+        self.assertEqual((self.stored()['ends'], self.stored()['warned_ends']), (later, later))
+        self.assertEqual(self.login_pings(), [('claude login', self.message(later, 4), 'high')])
 
     def test_a_mark_that_cannot_be_written_sends_no_ping_and_tick_goes_on(self):
         self.store(ends=self.ends_in(3), at=time.time(), estimate=False)

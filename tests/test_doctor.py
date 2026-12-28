@@ -27,6 +27,7 @@ import backend  # noqa: E402
 import core  # noqa: E402
 from backend import sbx_host  # noqa: E402
 from test_core import fixture_kit  # noqa: E402
+from test_login_end import noon_in  # noqa: E402
 
 REAL_GIT = shutil.which('git')
 EXAMPLE = TESTS.parent / 'examples/config.example.json'
@@ -236,7 +237,8 @@ class SummaryTest(DoctorCase):
         self.assertEqual(labels, ['tool claude', 'tool node', 'tool git', 'tool jq', 'tool sbx',
                                   'tool ssh-keygen', 'kvm group', 'docker', 'usage probe',
                                   'runner', *kit, 'unit sbx.service', 'linger', 'app key', 'config',
-                                  'sbx-host reserve', 'claude login', 'unit pipeline-tick.service', 'unit pipeline-tick.timer',
+                                  'sbx-host reserve', 'claude login', 'unit pipeline-tick.service',
+                                  'unit pipeline-tick.timer',
                                   'unit pipeline-upkeep.service', 'unit pipeline-upkeep.timer'])
 
     def test_one_fail_exits_1(self):
@@ -297,10 +299,10 @@ class ClaudeLoginTest(DoctorCase):
         return time.strftime('%Y-%m-%d', time.localtime(epoch))
 
     def test_a_date_still_ahead_passes_even_within_the_warning(self):
-        ends = time.time() + 20 * 86400
+        ends = noon_in(20)
         self.login(ends)
         self.assertPass('claude login', f'ends {self.day(ends - 3 * 86400)} (17 days)')
-        ends = time.time() + 5 * 86400
+        ends = noon_in(5)
         self.login(ends)
         self.assertPass('claude login', f'ends {self.day(ends - 3 * 86400)} (2 days)')
         self.login(ends, estimate=True)
