@@ -28,8 +28,9 @@ What changed for you in each release, newest first. Each release says whether to
 - `pipeline login [<vm>]` replaces the hand steps after "Claude login ended". Run it in a terminal. It probes the
   login in a sandbox and, when refused, opens `claude` there for `/login`. It stores the end date, copies the
   placeholder credentials file into each other VM the refusal cleared, and requeues every step paused on the login.
-  A held feature stays held. It exits 1 when a paused step could not be repaired, and names that step, even though
-  the login works. A feature folder named `login` is now skipped, like every other command name: rename it.
+  A held feature stays held. It exits 1 when a paused step could not be repaired, even though the login works. It
+  names that step and the `pipeline login <vm>` that repairs it. A feature folder named `login` is now skipped, like
+  every other command name: rename it.
 
 ### Fixed
 
