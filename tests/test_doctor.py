@@ -124,6 +124,7 @@ class DoctorCase(unittest.TestCase):
                         mock.patch.object(adapter, 'CONFIG', self.pipeline_config),
                         mock.patch.object(adapter, 'LOGS', self.logs),
                         mock.patch.multiple(core, LOGS=self.logs, USAGE=self.logs / 'usage.json',
+                                            CLAUDE_LOGIN=self.logs / 'claude-login.json',
                                             STOP_FLAG=self.logs / 'STOP'),
                         mock.patch.object(sbx_host, 'CONFIG', self.host_config),
                         mock.patch.object(backend, 'KIT', self.kit),
@@ -274,7 +275,7 @@ class SummaryTest(DoctorCase):
 
     def test_the_real_state_dir_is_never_read_or_written(self):
         """Not by comparing listings: an installed runner on this box writes there while the tests run."""
-        for state_path in (adapter.LOGS, core.LOGS, core.USAGE, core.STOP_FLAG):
+        for state_path in (adapter.LOGS, core.LOGS, core.USAGE, core.CLAUDE_LOGIN, core.STOP_FLAG):
             self.assertTrue(state_path.is_relative_to(self.base), state_path)
             self.assertFalse(state_path.is_relative_to(Path.home() / '.local/state'), state_path)
 

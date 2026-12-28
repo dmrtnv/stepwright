@@ -53,6 +53,7 @@ NTFY_TOPIC = HOME / '.config/ntfy/topic'  # one line, mode 600, never in a dotfi
 LOGS = adapter.LOGS
 STOP_FLAG = LOGS / 'STOP'
 USAGE = LOGS / 'usage.json'
+CLAUDE_LOGIN = LOGS / 'claude-login.json'  # the login's latest end date a VM read: {ends, at, estimate, warned_ends}
 CONTROL = LOGS / 'control.json'  # yours, from the CLI: parallel, drain, order (per feature: .pipeline/feature.json)
 TICK_UNIT = 'pipeline-tick.service'
 TICK_TIMER = 'pipeline-tick.timer'
@@ -1174,17 +1175,65 @@ def usage_file():
     return parse_json(USAGE.read_text()) if USAGE.exists() else {}
 
 
+def write_json_file(path, value):
+    """Whole or not at all: a reader never sees half a file, and each process writes its own temporary."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    temporary.write_text(json.dumps(value) + '\n')
+    os.replace(temporary, path)
+
+
 def write_usage_file(usage):
-    LOGS.mkdir(parents=True, exist_ok=True)
-    temporary = USAGE.with_name(f'usage.json.{os.getpid()}.tmp')
-    temporary.write_text(json.dumps(usage) + '\n')
-    os.replace(temporary, USAGE)
+    write_json_file(USAGE, usage)
 
 
 def read_usage():
     usage = usage_file()
 
     return usage if usage.get('at') else None
+
+
+def login_end():
+    """The stored Claude login record, or None while no stage start has read an end date."""
+    try:
+        record = parse_json(CLAUDE_LOGIN.read_text())
+    except OSError:
+        return None
+
+    ends = record.get('ends')
+
+    return record if type(ends) in (int, float) and ends > 0 else None
+
+
+@contextlib.contextmanager
+def login_file_lock():
+    """Blocks until no other stage start or tick is between its read and its write of CLAUDE_LOGIN."""
+    CLAUDE_LOGIN.parent.mkdir(parents=True, exist_ok=True)
+
+    with CLAUDE_LOGIN.with_suffix('.lock').open('a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def record_login_end(ends):
+    """Stores an end date only when it is later than the stored one, so a VM where an older login ran never moves
+    it back. The warning's `warned_ends` is carried."""
+    with login_file_lock():
+        stored = login_end() or {}
+
+        if ends > stored.get('ends', 0):
+            write_json_file(CLAUDE_LOGIN, {**stored, 'ends': ends, 'at': int(time.time()), 'estimate': False})
+
+
+def read_login_end(context):
+    """The login's end date from `claude auth status` in the stage's VM. Only `loginExpiresAt` is read: the rest
+    names the account and is never printed or stored. No date, a logged-out VM or a timeout changes nothing."""
+    result = backend.exec(context['name'], [CLAUDE, 'auth', 'status', '--json'], timeout=60)
+    expires = parse_json(result.stdout).get('loginExpiresAt')
+    ends = parse_iso(expires) if isinstance(expires, str) else 0
+
+    if ends:
+        record_login_end(ends)
 
 
 def live_window(info, now):
@@ -1979,6 +2028,7 @@ def ensure_stage(state, stage_key, context, prompt):
             state['started'][stage_key] = vm_time(context)
             save_state(state)
 
+        read_login_end(context)
         run_stage(state, stage_key, context, prompt)
 
 

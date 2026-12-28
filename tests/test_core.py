@@ -384,6 +384,13 @@ if arguments == ['--version']:
     print('2.1.285 (Claude Code)')
     sys.exit(0)
 
+if arguments[:2] == ['auth', 'status']:
+    auth = pathlib.Path(os.environ['FAKE_CLAUDE_SCRIPT']).with_name('claude-auth.json')
+    answer = json.loads(auth.read_text()) if auth.exists() else {'stdout': json.dumps(
+        {'loggedIn': True, 'authMethod': 'claude.ai', 'apiProvider': 'firstParty', 'loginExpiresAt': None}), 'exit': 0}
+    print(answer['stdout'])
+    sys.exit(answer['exit'])
+
 
 def value(flag):
     return arguments[arguments.index(flag) + 1] if flag in arguments else None
@@ -1005,7 +1012,7 @@ class RunnerCase(unittest.TestCase):
                                 SOURCE_MOUNT=str(fixture.clone), BUILD_TEMPLATE=fixture.bin / 'build-template',
                                 TEMPLATE_CACHE=fixture.base / 'cache'),
             mock.patch.multiple(core, LOGS=logs, STOP_FLAG=logs / 'STOP', USAGE=logs / 'usage.json',
-                                CONTROL=logs / 'control.json', kick_tick=lambda: self.kicks.append(1),
+                                CLAUDE_LOGIN=logs / 'claude-login.json', CONTROL=logs / 'control.json', kick_tick=lambda: self.kicks.append(1),
                                 TEMPLATE_FAILED=logs / 'template-failed.json', UPKEEP_RESULT=logs / 'upkeep.json',
                                 PROJECTS=fixture.base / 'projects', NTFY_TOPIC=fixture.base / 'ntfy-topic',
                                 STOP_GRACE_SECONDS=5, MERGEABLE_RETRY_SECONDS=0, github_api=self.github,
@@ -4584,7 +4591,8 @@ class StatePathTest(unittest.TestCase):
         self.assertEqual(adapter.LOGS, Path.home() / '.local/state/pipeline')
         self.assertIs(core.LOGS, adapter.LOGS)
 
-        for path in (core.STOP_FLAG, core.USAGE, core.CONTROL, core.TEMPLATE_FAILED, core.UPKEEP_RESULT):
+        for path in (core.STOP_FLAG, core.USAGE, core.CLAUDE_LOGIN, core.CONTROL, core.TEMPLATE_FAILED,
+                     core.UPKEEP_RESULT):
             self.assertEqual(path.parent, adapter.LOGS, path)
 
 
