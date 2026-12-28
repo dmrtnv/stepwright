@@ -18,6 +18,14 @@ What changed for you in each release, newest first. Each release says whether to
     raise `template.claude` in `config.json` to 2.1.354 or later, then run `pipeline template build`, before
     the gate.
 
+### Fixed
+
+- A stage whose Claude login had ended was retried once, then paused as `plan crash: success: Failed to
+  authenticate…`. It now pauses at once as `Claude login ended`, with one ping. `pipeline status -v` shows its
+  `fix:` line: log in inside the step's VM (`sbx exec -it <vm> -- claude`, `/login`, `/exit`), then
+  `pipeline <feature> --detach`. [docs/troubleshooting.md](docs/troubleshooting.md) has the steps, and how to copy
+  the login to another VM it cleared.
+
 ## v0.22 - 2026-12-22
 
 **Rerun the gate:** no (only host calls changed: the usage probe and doctor).

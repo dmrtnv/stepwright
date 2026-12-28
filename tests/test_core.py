@@ -437,6 +437,14 @@ if 'rate_limit_in' in behavior:
         'status': 'rejected', 'resetsAt': int(time.time()) + behavior['rate_limit_in'], 'rateLimitType': 'seven_day'}}),
         flush=True)
 
+if 'login' in behavior:
+    print(json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+        {'type': 'text', 'text': behavior['login']}]}, 'error': 'authentication_failed', 'parent_tool_use_id': None}),
+        flush=True)
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': behavior['login'],
+                      'api_error_status': None}), flush=True)
+    sys.exit(1)
+
 if 'error' in behavior:
     print(json.dumps({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True,
                       'result': behavior['error']}), flush=True)
@@ -1983,6 +1991,68 @@ class RunnerTest(RunnerCase):
         self.assertEqual(second['session'], first['session'])
         self.assertEqual(second['prompt'], core.RESUME_INTERRUPTED)
         self.assertEqual(self.state()['stage'], 'implement')
+
+    def test_an_ended_login_pauses_without_a_retry_and_names_the_fix(self):
+        self.happy_path(**{'thing-01-plan': [{'login': 'Failed to authenticate.'}, PLAN]})
+        self.main(FEATURE)
+        state = self.state()
+        fix = f'fix: sbx exec -it {SANDBOX} -- claude, /login, /exit, then pipeline {FEATURE} --detach'
+        self.assertEqual((state['stage'], state['status']), ('plan', 'paused'))
+        self.assertEqual(state['reason'], f'Claude login ended\n{fix}')
+        self.assertEqual(len(self.claude_calls('thing-01-plan')), 1)
+        self.assertEqual(self.notifications, ['paused: Claude login ended'])
+        self.main('status', '-v')
+        self.assertIn(f'  {fix}\n', self.output)
+        self.main(FEATURE, '--until', 'plan')
+        first, second = self.claude_calls('thing-01-plan')
+        self.assertTrue(second['resume'])
+        self.assertEqual(second['session'], first['session'])
+        self.assertEqual(second['prompt'], core.RESUME_INTERRUPTED)
+        self.assertEqual(self.state()['stage'], 'implement')
+
+    def classify(self, **seen):
+        log_path = self.fixture.base / 'stage.log'
+        log_path.write_text('')
+        return core.classify({'mode': 'auto', 'result': None, **seen}, False, 1, log_path)
+
+    def test_each_login_wording_classifies_as_login_from_result_and_from_errors(self):
+        forms = ['Failed to authenticate: this login reached its time limit and cannot be renewed',
+                 'Failed to authenticate: OAuth session expired and could not be refreshed',
+                 'Not logged in · Please run /login', 'Login expired · Please run /login',
+                 'Failed to authenticate: OAuth token revoked']
+
+        for form in forms:
+            with self.subTest(form=form):
+                in_result = {'subtype': 'success', 'is_error': True, 'result': form}
+                in_errors = {'subtype': 'success', 'is_error': True, 'result': '', 'errors': [form]}
+                self.assertEqual(self.classify(result=in_result)['kind'], 'login')
+                self.assertEqual(self.classify(result=in_errors)['kind'], 'login')
+                self.assertEqual(self.classify(mode=None, result=in_result)['kind'], 'login')
+
+        refused = {'subtype': 'success', 'is_error': True, 'result': ''}
+        self.assertEqual(self.classify(result=refused, login_refused=True)['kind'], 'login')
+        rejected = {'status': 'rejected', 'resetsAt': 5, 'rateLimitType': 'five_hour'}
+        self.assertEqual(self.classify(result=refused, login_refused=True, rate_limit=rejected)['kind'], 'login')
+
+    def test_a_login_needs_an_errored_result(self):
+        done = {'status': 'done', 'summary': 'ok', 'questions': [], 'flags': [], 'owed': [], 'deferred': []}
+        recovered = {'subtype': 'success', 'is_error': False, 'result': 'ok', 'structured_output': done}
+        self.assertEqual(self.classify(result=recovered, login_refused=True)['kind'], 'result')
+        mentioned = dict(recovered, result='this login reached its time limit')
+        self.assertEqual(self.classify(result=mentioned)['kind'], 'result')
+        watch = {'subtype': 'success', 'is_error': True, 'result': 'the watch reached its time limit'}
+        self.assertEqual(self.classify(result=watch)['kind'], 'crash')
+        github = {'subtype': 'success', 'is_error': True, 'result': 'You are not logged into any GitHub hosts'}
+        self.assertEqual(self.classify(result=github)['kind'], 'crash')
+        self.assertEqual(self.classify(login_refused=True)['kind'], 'crash')
+
+    def test_a_usage_limit_wins_over_a_login_wording(self):
+        limit_text = {'subtype': 'success', 'is_error': True, 'result': "You've hit your weekly limit · Not logged in"}
+        self.assertEqual(self.classify(result=limit_text)['kind'], 'limit')
+        logged_out = {'subtype': 'success', 'is_error': True, 'result': 'Not logged in'}
+        rejected = {'status': 'rejected', 'resetsAt': 5, 'rateLimitType': 'five_hour'}
+        self.assertEqual(self.classify(result=logged_out, rate_limit=rejected)['kind'], 'limit')
+        self.assertEqual(self.classify(result=dict(logged_out, api_error_status=429))['kind'], 'limit')
 
     def test_a_spent_budget_pauses_without_a_retry(self):
         self.happy_path(**{'thing-01-implement': [{'budget': True}, IMPLEMENT]})
