@@ -1272,7 +1272,7 @@ def warn_login_end():
         return
 
     ping('claude login', f'Claude login {login_end_text(record, now)}: sign in again before then '
-                         '(docs/troubleshooting.md, "claude login").', priority='high')
+                         '(docs/troubleshooting.md "Claude login").', priority='high')
 
 
 def read_login_end(context):

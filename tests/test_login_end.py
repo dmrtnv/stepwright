@@ -181,8 +181,8 @@ class WarningTest(LoginCase):
     def message(self, ends, days):
         day = time.strftime('%Y-%m-%d', time.localtime(ends - 3 * DAY))
 
-        return (f'Claude login ends {day} ({days} days): sign in again before then (docs/troubleshooting.md, '
-                '"claude login").')
+        return (f'Claude login ends {day} ({days} days): sign in again before then (docs/troubleshooting.md '
+                '"Claude login").')
 
     def test_tick_pings_once_for_a_date_3_days_ahead(self):
         ends = self.ends_in(3)
