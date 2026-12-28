@@ -148,7 +148,7 @@ LOG_LINES = 40
 FEATURE_NAME = adapter.FEATURE_NAME
 STEP_DIR = adapter.STEP_DIR
 LIMIT_TEXT = re.compile(r"hit your [^.\n]{0,40}limit|usage limit|overloaded", re.IGNORECASE)
-LOGIN_TEXT = re.compile(r'login reached its time limit|OAuth session expired and could not be refreshed|Not logged in'
+LOGIN_TEXT = re.compile(r'login reached its time limit|OAuth session expired and could not be refreshed|Not logged in\b'
                         r'|login expired|OAuth token revoked', re.IGNORECASE)
 LOGIN_ENDED = 'Claude login ended'
 TRAILER = re.compile(r'^co-authored-by:.*(claude|anthropic)|generated with \[?claude code', re.IGNORECASE | re.MULTILINE)

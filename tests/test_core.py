@@ -2042,6 +2042,8 @@ class RunnerTest(RunnerCase):
         self.assertEqual(self.classify(result=mentioned)['kind'], 'result')
         watch = {'subtype': 'success', 'is_error': True, 'result': 'the watch reached its time limit'}
         self.assertEqual(self.classify(result=watch)['kind'], 'crash')
+        github = {'subtype': 'success', 'is_error': True, 'result': 'You are not logged into any GitHub hosts'}
+        self.assertEqual(self.classify(result=github)['kind'], 'crash')
         self.assertEqual(self.classify(login_refused=True)['kind'], 'crash')
 
     def test_a_usage_limit_wins_over_a_login_wording(self):
