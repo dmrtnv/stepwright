@@ -118,7 +118,8 @@ class DoctorCase(unittest.TestCase):
 
         environment = {'PATH': str(self.bin), 'HOME': str(self.home), 'GIT_CONFIG_GLOBAL': '/dev/null',
                        'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
-                       'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com'}
+                       'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com',
+                       **{name: os.environ[name] for name in ('TZ',) if name in os.environ}}
         for patcher in (mock.patch.dict(os.environ, environment, clear=True),
                         mock.patch.object(core, 'HOME', self.home),
                         mock.patch.object(backend, 'HOME', self.home),
