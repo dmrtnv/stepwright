@@ -75,9 +75,11 @@ class LoginCase(RunnerCase):
             self.assertLess(time.monotonic(), deadline, 'the holder never took the lock')
             time.sleep(0.05)
 
-        yield
-        os.killpg(holder.pid, signal.SIGKILL)
-        holder.wait()
+        try:
+            yield
+        finally:
+            os.killpg(holder.pid, signal.SIGKILL)
+            holder.wait()
 
 
 class StageStartReadTest(LoginCase):
