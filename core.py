@@ -1458,7 +1458,8 @@ def sign_in_through_throwaway(others, needs_file):
 
 def requeue_on_login(repo, feature, step_id, name, source, text, retry):
     """Under the feature's run lock: a step still paused on the login gets the credentials file in its VM (when that
-    exists and is not the source), then becomes ready. Returns whether it was requeued."""
+    exists and is not the source), then becomes ready. Returns whether it was requeued. A VM that needs the file
+    when none was read (its run held it at the check) stays paused."""
     state = load_state(repo, feature, step_id)
 
     if not paused_on_login(state):
@@ -1466,7 +1467,11 @@ def requeue_on_login(repo, feature, step_id, name, source, text, retry):
 
     status = backend.status(name)
 
-    if name != source and status is not None and text is not None:
+    if name != source and status is not None and text is None:
+        raise PipelineError(f'{name} may lack the credentials file: its run held it when the login was checked. Its '
+                            f'step stays paused: {retry}.')
+
+    if name != source and status is not None:
         try:
             with started_as_found(name, status):
                 backend.write_file(name, backend.credentials_path(name), text)

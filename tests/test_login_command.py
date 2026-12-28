@@ -400,6 +400,24 @@ class LocksTest(LoginCommandCase):
         self.assertNotIn(SANDBOX, [probe['vm'] for probe in self.probe_calls()], 'its VM is never signed in through')
         self.assertEqual(len(self.stops()), stops)
 
+    def test_a_step_whose_run_ends_during_the_sign_in_is_never_requeued_without_the_file(self):
+        self.pause_on_login(OTHER, FEATURE)
+        holder = self.hold(core.run_lock(REPO, FEATURE))
+        sign_in = core.sign_in
+
+        def release_then_sign_in(*args, **kwargs):
+            os.killpg(holder.pid, signal.SIGKILL)
+            holder.wait()
+
+            return sign_in(*args, **kwargs)
+
+        with mock.patch.object(core, 'sign_in', release_then_sign_in):
+            self.assertEqual(self.main('login'), 1, self.errors)
+
+        self.assertIn(f'Its step stays paused: run pipeline login {OTHER_SANDBOX}.', self.errors)
+        self.assertFalse(self.credentials(SANDBOX).exists())
+        self.assertEqual((self.state()['status'], self.other_state()['status']), ('paused', 'ready'))
+
     def test_a_vm_found_running_is_never_stopped(self):
         self.pause_on_login(FEATURE)
         subprocess.run(['sbx', 'exec', SANDBOX, '--', 'true'], check=True, capture_output=True)
