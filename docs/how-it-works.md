@@ -417,6 +417,10 @@ For `images.tar`, load it in setup before the first pull:
   - Red ⇒ the same session resumes with the failures, at most twice.
 - **Limits**: a usage limit sets `not_before` = reset + 2 min, marks the step `ready`, pings once and ends the run;
   tick resumes the same session after the reset.
+- **Login**: a stage whose Claude login was refused (the CLI's `authentication_failed` error, or a login wording in
+  an errored result that is not a usage limit) is not retried. The step pauses as "Claude login ended" with one
+  ping, and its reason has a `fix:` line: log in inside the step's VM, then `pipeline <feature> --detach` resumes
+  the same session.
 - **Rebase** when the base moved (before a re-run plan, so a step blocked on another PR re-checks with it merged
   and its resumed session is told; before review and before the final gates; and for an open PR that turns
   conflicting or turns red after its base moved):

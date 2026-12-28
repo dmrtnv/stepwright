@@ -61,6 +61,22 @@ Each item is the status or message, then what you do.
   words in the log: check [Host DNS](how-it-works.md#host-dns), rerun the failed jobs on GitHub, then
   `pipeline <name> --detach`.
 - `ready`, "… limit until <time>": nothing: tick resumes after the reset.
+- `paused`, "Claude login ended": the Claude login that sbx holds for every VM has ended. It ends about every four
+  weeks. The step is not retried. The `fix:` line in `pipeline status -v` names the step's VM.
+  1. Log in inside that VM: `sbx exec -it <vm> -- claude`, then `/login` in the browser, then `/exit`.
+  2. Resume the step: `pipeline <name> --detach`. It resumes the same session.
+  - Another step paused on it too: the refusal cleared the saved credentials in its VM. Copy the file from the VM
+    you logged in through, probe, then resume:
+    ```bash
+    GOOD=<the VM you logged in through>
+    CLEARED=<the other step's VM>
+    COPY=$(mktemp -d)
+    sbx cp "$GOOD:/home/agent/.claude/.credentials.json" "$COPY/"
+    sbx cp "$COPY/.credentials.json" "$CLEARED:/home/agent/.claude/"
+    rm -r "$COPY"
+    sbx exec "$CLEARED" -- claude -p "reply ok" --max-turns 1 </dev/null
+    ```
+    Check: the probe prints `ok`. Then run `pipeline <name> --detach` for that feature.
 - `ready`, "stopped by the kill switch": `pipeline stop --clear`.
 - `ready`, "retrying (n/3) after: …": nothing: tick retries 15 min later; after the 3rd retry it pauses with the
   cause.
