@@ -57,6 +57,9 @@ USAGE = LOGS / 'usage.json'
 CLAUDE_LOGIN = LOGS / 'claude-login.json'  # the login's latest end date a VM read: {ends, at, estimate, warned_ends}
 LOGIN_END_SPREAD_SECONDS = 3 * 86400  # Claude gives a login's end as a 3-day range; the read date is its last day
 LOGIN_WARN_DAYS = 5
+LOGIN_ESTIMATE_SECONDS = 27 * 86400  # a login whose date cannot be read: Claude caps a login at 30 days, ends in 27-30
+LOGIN_REQUEUED = 'Claude login works again: tick resumes it'
+LOGIN_PROBE_PROMPT = 'Reply with OK only.'
 CONTROL = LOGS / 'control.json'  # yours, from the CLI: parallel, drain, order (per feature: .pipeline/feature.json)
 TICK_UNIT = 'pipeline-tick.service'
 TICK_TIMER = 'pipeline-tick.timer'
@@ -1218,14 +1221,14 @@ def login_file_lock():
         yield
 
 
-def record_login_end(ends):
+def record_login_end(ends, estimate=False):
     """Stores an end date only when it is later than the stored one, so a VM where an older login ran never moves
-    it back. The warning's `warned_ends` is carried."""
+    it back, and a later read replaces an estimate. The warning's `warned_ends` is carried."""
     with login_file_lock():
         stored = login_end() or {}
 
         if ends > stored.get('ends', 0):
-            write_json_file(CLAUDE_LOGIN, {**stored, 'ends': ends, 'at': int(time.time()), 'estimate': False})
+            write_json_file(CLAUDE_LOGIN, {**stored, 'ends': ends, 'at': int(time.time()), 'estimate': estimate})
 
 
 def login_earliest(record):
@@ -1277,13 +1280,287 @@ def warn_login_end():
 
 def read_login_end(context):
     """The login's end date from `claude auth status` in the stage's VM. Only `loginExpiresAt` is read: the rest
-    names the account and is never printed or stored. No date, a logged-out VM or a timeout changes nothing."""
+    names the account and is never printed or stored. No date, a logged-out VM or a timeout changes nothing.
+    Returns the date it read, 0 for none."""
     result = backend.exec(context['name'], [CLAUDE, 'auth', 'status', '--json'], timeout=60)
     expires = parse_json(result.stdout).get('loginExpiresAt')
     ends = parse_iso(expires) if isinstance(expires, str) else 0
 
     if ends:
         record_login_end(ends)
+
+    return ends
+
+
+def paused_on_login(state):
+    """A step the login pause stopped: its reason's first line is LOGIN_ENDED (the pause builds it from the same)."""
+    return state['status'] == 'paused' and state['reason'].partition('\n')[0] == LOGIN_ENDED
+
+
+def login_probe(name):
+    """(works|refused|failed, cause) of one Haiku turn in the VM, read as classify reads a stage's stream."""
+    result = backend.exec(name, [CLAUDE, '-p', LOGIN_PROBE_PROMPT, '--model', USAGE_PROBE_MODEL, '--max-turns', '1',
+                                 '--no-session-persistence', '--output-format', 'stream-json', '--verbose'],
+                          timeout=180)
+    events = [parse_json(line) for line in result.stdout.splitlines()]
+    outcome = next((event for event in reversed(events) if event.get('type') == 'result'), None)
+
+    if outcome and not outcome.get('is_error'):
+        return 'works', None
+
+    refused = any(event.get('type') == 'assistant' and event.get('error') == 'authentication_failed'
+                  for event in events)
+    text = '\n'.join([str((outcome or {}).get('result') or '')] +
+                     [str(error) for error in (outcome or {}).get('errors') or []] + [result.stderr])
+
+    if refused or LOGIN_TEXT.search(text):
+        return 'refused', None
+
+    return 'failed', usage_probe_cause(events, result.stderr)
+
+
+def placeholder_only(text):
+    """The credentials file as sbx writes it into a VM: a JSON object with a placeholder, and no real `sk-ant-` token
+    (the gate's own check, by value, so a renamed key still passes)."""
+    tokens = re.findall(r'sk-ant-[A-Za-z0-9_-]+', text)
+
+    return bool(parse_json(text)) and bool(backend.PLACEHOLDER.search(text)) and \
+        all(backend.PLACEHOLDER.search(token) for token in tokens)
+
+
+def has_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def login_steps():
+    """(paused, owners): the steps paused on the login as (repo, feature, step id, VM), and {VM: (repo, feature)}
+    for every step of every feature. A feature folder that cannot be read is named and left out."""
+    paused, owners = [], {}
+
+    for repo, feature in adapter.all_features():
+        try:
+            for step in steps(repo, feature):
+                name = backend.sandbox_name(adapter.short(repo), feature, step.id)
+                owners[name] = (repo, feature)
+
+                if paused_on_login(load_state(repo, feature, step.id)):
+                    paused.append((repo, feature, step.id, name))
+        except ERRORS as error:
+            print(f'pipeline login: {error}; its steps are left as they are', file=sys.stderr)
+
+    return paused, owners
+
+
+@contextlib.contextmanager
+def started_as_found(name, status):
+    """A VM found running is used as it is. One found stopped is started under a memory claim and stopped after."""
+    if status == 'running':
+        yield
+        return
+
+    ok, why = claim_memory(name)
+
+    if not ok:
+        raise PipelineError(f'no room to start {name}: {why}')
+
+    try:
+        yield
+    finally:
+        try:
+            backend.stop(name)
+        finally:
+            release_claim()
+
+
+def sign_in(name, others, needs_file, throwaway=False):
+    """Probes the login in the VM, opens /login there on a refusal, stores the end date. Returns the VM's credentials
+    file when `needs_file` (checked to hold only placeholders), else None. Raises PipelineError on a failure."""
+    kind, cause = login_probe(name)
+    signed_in = None
+
+    if kind == 'refused':
+        if not has_terminal():
+            by_hand = '' if throwaway else (f', or by hand: sbx exec -it {name} -- claude, then /login, then /exit, '
+                                            f'then pipeline login {name}')
+            raise PipelineError(f'The Claude login does not work in {name}, and /login needs a terminal. Run pipeline '
+                                f'login in a terminal{by_hand}.')
+
+        print(f'The Claude login does not work. A Claude session opens in {name}: type /login, sign in in the browser, '
+              'then /exit.', flush=True)
+        backend.exec_terminal(name, [CLAUDE])
+        signed_in = time.time()
+        kind, cause = login_probe(name)
+
+        if kind != 'works':
+            retry = f'run pipeline login {others[0]} to sign in through another VM' if others else \
+                'run pipeline login again'
+            raise PipelineError(f'The login still does not work in {name}. Signing in inside a sandbox is sometimes '
+                                f'flaky: {retry}.')
+
+    if kind != 'works':
+        raise PipelineError(f'The Claude probe in {name} failed: {cause}. Nothing changed.')
+
+    if not read_login_end({'name': name}) and signed_in:
+        record_login_end(int(signed_in) + LOGIN_ESTIMATE_SECONDS, estimate=True)
+
+    print(f'claude login: works in {name}', flush=True)
+
+    if not needs_file:
+        return None
+
+    try:
+        text = backend.copy_out(name, backend.credentials_path(name))
+    except backend.BackendError as error:
+        raise PipelineError(f'Could not read the credentials file in {name}: {error_line(str(error))}. Nothing '
+                            'copied, nothing requeued.') from None
+
+    if text is None or not placeholder_only(text):
+        raise PipelineError(f"The credentials file in {name} is not sbx's placeholder file: nothing copied, nothing "
+                            'requeued. Copy a file by hand: docs/troubleshooting.md "Status and messages".')
+
+    return text
+
+
+def sign_in_through_throwaway(others, needs_file):
+    """With no VM to sign in through: a mountless pl-login-<epoch> from the current template, egress locked, always
+    removed. It runs under the gc lock, so gc never removes it in use, and removes one a kill left behind."""
+    tag = target_tag()
+
+    if not backend.template_loaded(tag):
+        raise PipelineError(f'no pl-* VM to sign in through, and template {template_name(tag)} is not built: '
+                            'pipeline template build')
+
+    name = f'pl-login-{int(time.time())}'
+    ok, why = claim_memory(name)
+
+    if not ok:
+        raise PipelineError(f'no room to start {name}: {why}')
+
+    try:
+        created = backend.create(name, tag, cpus=2, memory_gb=2)
+
+        if created.returncode != 0:
+            raise PipelineError(f'sbx create {name}: {error_line(created.stderr or created.stdout)}')
+
+        backend.lock_egress(name)
+
+        return name, sign_in(name, others, needs_file, throwaway=True)
+    finally:
+        try:
+            backend.remove(name)
+        finally:
+            release_claim()
+
+
+def requeue_on_login(repo, feature, step_id, name, source, text):
+    """Under the feature's run lock: a step still paused on the login gets the credentials file in its VM (when that
+    exists and is not the source), then becomes ready. Returns whether it was requeued."""
+    state = load_state(repo, feature, step_id)
+
+    if not paused_on_login(state):
+        return False
+
+    status = backend.status(name)
+
+    if name != source and status is not None and text is not None:
+        try:
+            with started_as_found(name, status):
+                backend.write_file(name, backend.credentials_path(name), text)
+        except ERRORS as error:
+            raise PipelineError(f'Could not copy the credentials file into {name}: {error_line(str(error))}. Its step '
+                                'stays paused: run pipeline login again.') from None
+
+    mark(state, 'ready', LOGIN_REQUEUED)
+    held = hold_reason(repo, feature)
+    print(f"requeued {adapter.short(repo)}/{feature} {step_of(state).name}{f'; {held}' if held else ''}", flush=True)
+
+    return True
+
+
+def command_login(argv):
+    """Confirms the Claude login in one VM, or renews it with /login there, then repairs and requeues every step
+    paused on it. 0 when the login works and every paused step was requeued."""
+    if stop_flag():
+        print('kill switch on: `pipeline stop --clear` first', file=sys.stderr)
+        return 1
+
+    problem = sbx_host.guard()
+
+    if problem:
+        print(f'no sbx call: {problem}', file=sys.stderr)
+        return 1
+
+    try:
+        return sign_in_and_requeue(argv)
+    except KeyboardInterrupt:
+        print('interrupted: nothing requeued after this point', file=sys.stderr)
+        return 130
+
+
+def sign_in_and_requeue(argv):
+    try:
+        listed = {vm['name']: vm['status'] for vm in sbx_host.vms() if vm['name'].startswith('pl-')}
+    except sbx_host.HostError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+    paused, owners = login_steps()
+    free = [name for name in listed if name not in owners or not locked(run_lock(*owners[name]))]
+    paused_vms = [name for _, _, _, name in paused if name in free]
+
+    if argv:
+        name = argv[0]
+
+        if not (backend.NAME.match(name) and name.startswith('pl-') and name in listed):
+            print(f'no VM {name} (sbx ls lists them)', file=sys.stderr)
+            return 2
+
+        candidates = [name]
+    else:
+        candidates = paused_vms + sorted((name for name in free if name not in paused_vms),
+                                         key=lambda name: listed[name] != 'running')
+
+    source = candidates[0] if candidates else None
+    others = [name for name in listed if name != source]
+    needs_file = any(name != source for name in paused_vms)
+
+    if source is None:
+        ran, outcome = held_call('gc', lambda: sign_in_through_throwaway(others, needs_file))
+    elif source in owners:
+        ran, outcome = held_call(run_lock(*owners[source]), lambda: (source, signed_in_through(source, listed,
+                                                                                                others, needs_file)))
+    else:
+        ran, outcome = True, (source, signed_in_through(source, listed, others, needs_file))
+
+    if not ran:
+        return 1
+
+    source, text = outcome
+    failures = requeued = 0
+
+    for repo, feature, step_id, name in paused:
+        def requeue():
+            try:
+                return requeue_on_login(repo, feature, step_id, name, source, text)
+            except ERRORS as error:
+                print(error, file=sys.stderr)
+                return None
+
+        ran, done = held_call(run_lock(repo, feature), requeue)
+        failures += not ran or done is None
+        requeued += bool(done)
+
+    if requeued:
+        kick_tick()
+
+    print(f'claude login: {login_end_text(login_end(), time.time())}')
+
+    return 1 if failures else 0
+
+
+def signed_in_through(name, listed, others, needs_file):
+    with started_as_found(name, listed[name]):
+        return sign_in(name, others, needs_file)
 
 
 def live_window(info, now):
@@ -2144,8 +2421,7 @@ def run_stage(state, stage_key, context, fresh_prompt):
         state['pending'].setdefault(stage_key, RESUME_INTERRUPTED)
 
         if outcome['kind'] == 'login':
-            pause(state, f"{LOGIN_ENDED}\nfix: sbx exec -it {context['name']} -- claude, /login, /exit, then pipeline "
-                         f"{state['feature']} --detach", LOGIN_ENDED)
+            pause(state, f'{LOGIN_ENDED}\nfix: pipeline login', LOGIN_ENDED)
 
         if outcome['kind'] == 'limit':
             wait_for_limit(state, stage_key, outcome)
@@ -8524,6 +8800,8 @@ COMMANDS = {
     'gc': ('gc', "clean merged steps' VMs and refs (logs compressed), old snapshot refs, unused templates", 'admin'),
     'archive': ('archive', 'move fully merged features into _archive/', 'admin'),
     'upkeep': ('upkeep', 'sweep deferred items, archive, gc in that order; its opt-in timer runs it nightly', 'admin'),
+    'login': ('login [<vm>]', 'confirm the Claude login or renew it (/login in a terminal), repair the VMs its '
+                              'refusal cleared, requeue their steps', 'admin'),
     'stop': ('stop --all | --clear', 'kill switch: stop every run and VM (resumable) | lift it', 'admin'),
     'template': ('template [build [<x.y.z>] | prune]', 'sandbox templates (policy: config.json "template")', 'admin'),
     'init': ('init', 'set up this install: links, config skeletons, user units sized from /proc; never overwrites',
@@ -8662,6 +8940,12 @@ def main(argv=None):
 
         if command == 'upkeep':
             return with_lock('upkeep', lambda: with_stop_signals(command_upkeep))
+
+        if command == 'login':
+            if len(argv) > 2:
+                return usage_error(command)
+
+            return with_lock('login', lambda: with_stop_signals(lambda: command_login(argv[1:])))
 
         if command == 'template':
             return command_template(argv[1:])
