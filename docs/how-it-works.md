@@ -307,7 +307,8 @@ For `images.tar`, load it in setup before the first pull:
   overwrites a file or link, never starts a unit; `pipeline update` runs it).
 - Check the install: `pipeline doctor` (a PASS/FAIL line per check, a fix under each FAIL; exits 1 on any FAIL).
   Its `usage probe` line makes the usage gate's Haiku call (under $0.01; its one network call; a SKIP while the
-  kill switch is on).
+  kill switch is on). Its `claude login` line reads the stored end date: a PASS while it is ahead, a SKIP when it
+  is unknown or passed.
 - Update the runner: `pipeline update [<tag>]` (fetches the tags, refuses while a stage runs or starts, verifies the
   tag against the installed checkout's `.github/allowed_signers`, checks out the newest release tag or `<tag>` and
   says it verified it, runs init and doctor, and prints the Rerun the gate line of each release it adds or undoes; a
@@ -421,6 +422,9 @@ For `images.tar`, load it in setup before the first pull:
   an errored result that is not a usage limit) is not retried. The step pauses as "Claude login ended" with one
   ping, and its reason has a `fix:` line: log in inside the step's VM, then `pipeline <feature> --detach` resumes
   the same session.
+  - Each stage start also reads the login's end date (`claude auth status`, only `loginExpiresAt`) in the step's
+    VM and stores it when it is later than the stored one. `pipeline status -v` and doctor show it, and tick pings
+    once, high, when 5 days or fewer remain ([Claude login](troubleshooting.md#claude-login)).
 - **Rebase** when the base moved (before a re-run plan, so a step blocked on another PR re-checks with it merged
   and its resumed session is told; before review and before the final gates; and for an open PR that turns
   conflicting or turns red after its base moved):
@@ -527,6 +531,8 @@ Tick then polls each done step's PR:
   `/home/agent/plans`; a run that finds the VM running stops it first, ending this shell).
 - runs started by tick: `~/.local/state/pipeline/<repo>-<name>.out`, `journalctl --user -u 'pipeline-run-*'`.
 - usage, slots, kill switch: `usage.json`, `slot-*.lock`, `STOP` in `~/.local/state/pipeline/`.
+- the Claude login's end date: `~/.local/state/pipeline/claude-login.json` (`{ends, at, estimate, warned_ends}`,
+  epoch seconds; `warned_ends` is the date tick last pinged for).
 - the last finished upkeep run: `~/.local/state/pipeline/upkeep.json` (`{at, stages: {sweep, archive, gc}}`, each
   `ok`, `skipped` or `failed`). Deleting it only drops the status badge until the next run.
 

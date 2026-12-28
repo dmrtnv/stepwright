@@ -18,6 +18,14 @@ What changed for you in each release, newest first. Each release says whether to
     raise `template.claude` in `config.json` to 2.1.354 or later, then run `pipeline template build`, before
     the gate.
 
+### Added
+
+- `pipeline status -v` and `pipeline doctor` show when the Claude login ends, as `claude login: ends 2027-01-23
+  (26 days)`. Each stage start reads the date in the step's VM. Tick sends one high-priority ping when 5 days or
+  fewer remain, so you can sign in again before stages stop. Doctor shows the line as PASS while the date is ahead
+  and as SKIP while it is unknown, so `pipeline update` still exits 0.
+  [docs/troubleshooting.md](docs/troubleshooting.md#claude-login) has what each form means and how to sign in again.
+
 ### Fixed
 
 - A stage whose Claude login had ended was retried once, then paused as `plan crash: success: Failed to

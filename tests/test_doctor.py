@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,7 @@ import backend  # noqa: E402
 import core  # noqa: E402
 from backend import sbx_host  # noqa: E402
 from test_core import fixture_kit  # noqa: E402
+from test_login_end import noon_in  # noqa: E402
 
 REAL_GIT = shutil.which('git')
 EXAMPLE = TESTS.parent / 'examples/config.example.json'
@@ -124,6 +126,7 @@ class DoctorCase(unittest.TestCase):
                         mock.patch.object(adapter, 'CONFIG', self.pipeline_config),
                         mock.patch.object(adapter, 'LOGS', self.logs),
                         mock.patch.multiple(core, LOGS=self.logs, USAGE=self.logs / 'usage.json',
+                                            CLAUDE_LOGIN=self.logs / 'claude-login.json',
                                             STOP_FLAG=self.logs / 'STOP'),
                         mock.patch.object(sbx_host, 'CONFIG', self.host_config),
                         mock.patch.object(backend, 'KIT', self.kit),
@@ -180,6 +183,11 @@ class DoctorCase(unittest.TestCase):
             'app': {'id': 1, 'slug': 'acme-pipeline', 'privateKey': str(key or self.key), 'reviewer': 'alice'},
             'repos': {'acme/shop': '/tmp/shop'}}, **extra)))
 
+    def login(self, ends, estimate=False):
+        self.logs.mkdir(exist_ok=True)
+        (self.logs / 'claude-login.json').write_text(json.dumps({'ends': ends, 'at': ends - 29 * 86400,
+                                                                 'estimate': estimate}))
+
     def claude_calls(self):
         path = self.base / 'claude-calls'
 
@@ -217,6 +225,7 @@ class DoctorCase(unittest.TestCase):
 
 class SummaryTest(DoctorCase):
     def test_all_pass_exits_0_and_counts_every_line(self):
+        self.login(time.time() + 20 * 86400)
         code, lines = self.doctor()
         checks = [line for line in lines if line[:4] in ('PASS', 'FAIL')]
         self.assertEqual(code, 0, '\n'.join(lines))
@@ -228,7 +237,8 @@ class SummaryTest(DoctorCase):
         self.assertEqual(labels, ['tool claude', 'tool node', 'tool git', 'tool jq', 'tool sbx',
                                   'tool ssh-keygen', 'kvm group', 'docker', 'usage probe',
                                   'runner', *kit, 'unit sbx.service', 'linger', 'app key', 'config',
-                                  'sbx-host reserve', 'unit pipeline-tick.service', 'unit pipeline-tick.timer',
+                                  'sbx-host reserve', 'claude login', 'unit pipeline-tick.service',
+                                  'unit pipeline-tick.timer',
                                   'unit pipeline-upkeep.service', 'unit pipeline-upkeep.timer'])
 
     def test_one_fail_exits_1(self):
@@ -274,7 +284,7 @@ class SummaryTest(DoctorCase):
 
     def test_the_real_state_dir_is_never_read_or_written(self):
         """Not by comparing listings: an installed runner on this box writes there while the tests run."""
-        for state_path in (adapter.LOGS, core.LOGS, core.USAGE, core.STOP_FLAG):
+        for state_path in (adapter.LOGS, core.LOGS, core.USAGE, core.CLAUDE_LOGIN, core.STOP_FLAG):
             self.assertTrue(state_path.is_relative_to(self.base), state_path)
             self.assertFalse(state_path.is_relative_to(Path.home() / '.local/state'), state_path)
 
@@ -282,6 +292,41 @@ class SummaryTest(DoctorCase):
         self.assertEqual([call['cwd'] for call in self.claude_calls()], [str(self.logs)])
         self.assertEqual(sorted(path.name for path in self.logs.iterdir()), ['usage.json'])
         self.assertEqual(json.loads((self.logs / 'usage.json').read_text())['seven_day']['utilization'], 0.53)
+
+
+class ClaudeLoginTest(DoctorCase):
+    def day(self, epoch):
+        return time.strftime('%Y-%m-%d', time.localtime(epoch))
+
+    def test_a_date_still_ahead_passes_even_within_the_warning(self):
+        ends = noon_in(20)
+        self.login(ends)
+        self.assertPass('claude login', f'ends {self.day(ends - 3 * 86400)} (17 days)')
+        ends = noon_in(5)
+        self.login(ends)
+        self.assertPass('claude login', f'ends {self.day(ends - 3 * 86400)} (2 days)')
+        self.login(ends, estimate=True)
+        self.assertPass('claude login', f'ends about {self.day(ends)} (5 days)')
+
+    def test_an_unknown_or_passed_date_is_a_skip_that_is_not_counted(self):
+        for ends, detail in ((None, 'end date unknown (read at a stage start in the VM the login ran in)'),
+                             (time.time() - 86400, f'{self.day(time.time() - 4 * 86400)} has passed (renewed since, '
+                                                   'or ended)')):
+            if ends:
+                self.login(ends)
+
+            code, lines = self.doctor()
+            self.assertEqual(code, 0, '\n'.join(lines))
+            self.assertIn(f'SKIP  claude login: {detail}', lines)
+            checks = [line for line in lines if line[:4] in ('PASS', 'FAIL')]
+            self.assertEqual(lines[-1], f'{len(checks)} checks, 0 FAIL')
+            self.assertNotIn('claude login', ' '.join(checks))
+
+    def test_no_sbx_call_with_or_without_a_stored_date(self):
+        self.doctor()
+        self.login(time.time() + 20 * 86400)
+        self.doctor()
+        self.assertFalse((self.base / 'sbx-calls').exists())
 
 
 class ToolsTest(DoctorCase):

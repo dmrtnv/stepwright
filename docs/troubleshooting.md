@@ -10,7 +10,7 @@ What each status and message means, and what you do. How the runner works: [How 
 - `pipeline tick` lists the steps waiting on you.
 - ntfy pings carry the error line, a plan's or a blocked stage's questions (→ the command), and open the PR when
   tapped (CI green, merged).
-  - Priority high: it needs you (paused, questions, a review's call);
+  - Priority high: it needs you (paused, questions, a review's call, a Claude login that ends within 5 days);
   - default: news (CI green, merged);
   - low: it heals itself (a retry, a usage or memory queue).
   - All stage slots busy is never pinged (status shows the queue).
@@ -77,6 +77,7 @@ Each item is the status or message, then what you do.
     sbx exec "$CLEARED" -- claude -p "reply ok" --max-turns 1 </dev/null
     ```
     Check: the probe prints `ok`. Then run `pipeline <name> --detach` for that feature.
+  - Before it ends: [Claude login](#claude-login) shows the date and pings 5 days ahead.
 - `ready`, "stopped by the kill switch": `pipeline stop --clear`.
 - `ready`, "retrying (n/3) after: …": nothing: tick retries 15 min later; after the 3rd retry it pauses with the
   cause.
@@ -121,3 +122,25 @@ Each item is the status or message, then what you do.
   closed terminal stops).
 - "the GitHub App key … missing / mode": `pipeline doctor` (its `app key` line) or `pipeline prove-app`
   diagnoses it.
+
+## Claude login
+
+`pipeline status -v` prints a `claude login:` line, and `pipeline doctor` a `claude login` line, with when the Claude
+login ends. Each stage start reads the date in the step's VM. Claude gives the end as a 3-day range, and the line
+shows its first day.
+
+- `ends <date> (N days)`: nothing to do yet. Doctor shows it as PASS, even in the last 5 days.
+- The ping "Claude login ends <date> (N days): sign in again before then" arrives once, high priority, when 5 days or
+  fewer remain. A ping ntfy lost is not sent again: `status -v` and doctor still show the date. Sign in again before
+  the date:
+  1. Pick a step VM with stages left: `sbx ls` lists them.
+  2. Run `sbx exec -it <vm> -- claude`, then `/login` in the browser, then `/exit`.
+  3. Check: after that VM's next stage start, the line shows a later date.
+- `<date> has passed (renewed since, or ended)`: while stages still run, the login was renewed and no stage has read
+  the new date yet. A stage that pauses as "Claude login ended" means it did end: follow that entry under
+  [Status and messages](#status-and-messages).
+- `end date unknown (read at a stage start in the VM the login ran in)`: no stage start has read a date yet. The
+  date shows after the next stage start. Doctor shows these last two as SKIP, not counted.
+- The date is kept in `~/.local/state/pipeline/claude-login.json` and only moves forward: a VM where an older login
+  ran never moves it back. If it shows a date you know is wrong, delete that file: the next stage start in the VM the
+  login ran in reads the date again.
