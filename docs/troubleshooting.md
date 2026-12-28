@@ -69,7 +69,8 @@ Each item is the status or message, then what you do.
      each step in the same session.
   - It says "The login still does not work": signing in inside a sandbox is sometimes flaky. Run the
     `pipeline login <vm>` it names, to sign in through another VM.
-  - It names a step it left paused: a run held that feature, or the copy failed. Run `pipeline login` again.
+  - It names a step it left paused: a run held that feature, or the copy failed. Run the `pipeline login <vm>` it
+    names. It signs in through the VM that works and copies again.
 - If `pipeline login` cannot sign in, do it by hand:
   1. Log in inside the step's VM: `sbx exec -it <vm> -- claude`, then `/login` in the browser, then `/exit`.
   2. Resume the step: `pipeline <name> --detach`. It resumes the same session.

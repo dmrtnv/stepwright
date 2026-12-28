@@ -1456,7 +1456,7 @@ def sign_in_through_throwaway(others, needs_file):
             release_claim()
 
 
-def requeue_on_login(repo, feature, step_id, name, source, text):
+def requeue_on_login(repo, feature, step_id, name, source, text, retry):
     """Under the feature's run lock: a step still paused on the login gets the credentials file in its VM (when that
     exists and is not the source), then becomes ready. Returns whether it was requeued."""
     state = load_state(repo, feature, step_id)
@@ -1472,7 +1472,7 @@ def requeue_on_login(repo, feature, step_id, name, source, text):
                 backend.write_file(name, backend.credentials_path(name), text)
         except ERRORS as error:
             raise PipelineError(f'Could not copy the credentials file into {name}: {error_line(str(error))}. Its step '
-                                'stays paused: run pipeline login again.') from None
+                                f'stays paused: {retry}.') from None
 
     mark(state, 'ready', LOGIN_REQUEUED)
     held = hold_reason(repo, feature)
@@ -1540,12 +1540,13 @@ def sign_in_and_requeue(argv):
         return 1
 
     source, text = outcome
+    retry = f'run pipeline login {source}' if source in listed else 'run pipeline login again'
     failures = requeued = 0
 
     for repo, feature, step_id, name in paused:
         def requeue():
             try:
-                return requeue_on_login(repo, feature, step_id, name, source, text)
+                return requeue_on_login(repo, feature, step_id, name, source, text, retry)
             except ERRORS as error:
                 print(error, file=sys.stderr)
                 return None

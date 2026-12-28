@@ -163,9 +163,21 @@ class CopyTest(LoginCommandCase):
             self.assertEqual(self.main('login'), 1, self.errors)
 
         self.assertIn(f'Could not copy the credentials file into {SANDBOX}: ', self.errors)
-        self.assertIn('Its step stays paused: run pipeline login again.', self.errors)
+        self.assertIn(f'Its step stays paused: run pipeline login {OTHER_SANDBOX}.', self.errors)
         self.assertEqual((self.state()['status'], self.other_state()['status']), ('paused', 'ready'))
         self.assertEqual(self.kicks, [1])
+
+    def test_the_named_rerun_after_a_failed_copy_copies_again_with_no_login(self):
+        write(self.credentials(OTHER_SANDBOX), PLACEHOLDERS)
+
+        with mock.patch.dict(os.environ, FAKE_SBX_CP_FAIL='pipeline-in-'):
+            self.assertEqual(self.main('login'), 1, self.errors)
+
+        self.terminal(True)
+        self.assertEqual(self.main('login', OTHER_SANDBOX), 0, self.errors)
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(self.credentials(SANDBOX).read_text(), PLACEHOLDERS)
+        self.assertEqual((self.state()['status'], self.other_state()['status']), ('ready', 'ready'))
 
     def test_a_source_that_cannot_be_read_requeues_nothing(self):
         write(self.credentials(OTHER_SANDBOX), PLACEHOLDERS)
