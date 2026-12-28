@@ -148,6 +148,9 @@ LOG_LINES = 40
 FEATURE_NAME = adapter.FEATURE_NAME
 STEP_DIR = adapter.STEP_DIR
 LIMIT_TEXT = re.compile(r"hit your [^.\n]{0,40}limit|usage limit|overloaded", re.IGNORECASE)
+LOGIN_TEXT = re.compile(r'login reached its time limit|OAuth session expired and could not be refreshed|Not logged in'
+                        r'|login expired|OAuth token revoked', re.IGNORECASE)
+LOGIN_ENDED = 'Claude login ended'
 TRAILER = re.compile(r'^co-authored-by:.*(claude|anthropic)|generated with \[?claude code', re.IGNORECASE | re.MULTILINE)
 LEADING_FLAG = re.compile(r'^\s*⚑\s*')
 EVIDENCE_START = re.compile(r'^[\w.-][\w./-]*(:\d+(-\d+)?)?(\s|$)')
@@ -1850,7 +1853,8 @@ def invoke_claude(state, stage_key, context, prompt, resume):
     ]
     log_path = state_dir(state['repo'], state['feature']) / f"{state['id']}-{stage_key}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    seen = {'mode': None, 'model': None, 'result': None, 'rate_limit': None, 'expected_model': config['model']}
+    seen = {'mode': None, 'model': None, 'result': None, 'rate_limit': None, 'login_refused': False,
+            'expected_model': config['model']}
     print(f"  {state['id']} {stage_key}: claude {'--resume' if resume else '--session-id'} {session} in {name} "
           f'(log {log_path})', flush=True)
     argv = backend.exec_argv(name, arguments, env=stage_environment(), workdir=context['workspace'])
@@ -1874,6 +1878,8 @@ def invoke_claude(state, stage_key, context, prompt, resume):
 
             if info.get('status') == 'rejected':
                 seen['rate_limit'] = info
+        elif event.get('type') == 'assistant' and event.get('error') == 'authentication_failed':
+            seen['login_refused'] = True
         elif event.get('type') == 'result':
             seen['result'] = event
 
@@ -1930,18 +1936,22 @@ def classify(seen, timed_out, exit_code, log_path):
     if result is None:
         return {'kind': 'crash', 'detail': f'claude exited {exit_code} without a result:\n{tail(log_path.read_text(), 10)}'}
 
+    text = str(result.get('result') or '')
+    rate_limit = seen.get('rate_limit') or {}
+    limited = bool(rate_limit or result.get('api_error_status') in (429, 529) or LIMIT_TEXT.search(text))
+    login_text = '\n'.join([text] + [str(error) for error in result.get('errors') or []])
+
+    if result.get('is_error') and (seen.get('login_refused') or (not limited and LOGIN_TEXT.search(login_text))):
+        return {'kind': 'login'}
+
     if mode is None:
         return {'kind': 'mode', 'detail': 'no init event, so the permission mode is unknown'}
 
     if result.get('subtype') == 'error_max_budget_usd':
         return {'kind': 'budget', 'detail': f"the stage spent its --max-budget-usd (total {result.get('total_cost_usd')})"}
 
-    text = str(result.get('result') or '')
-
     if result.get('is_error'):
-        rate_limit = seen.get('rate_limit') or {}
-
-        if rate_limit or result.get('api_error_status') in (429, 529) or LIMIT_TEXT.search(text):
+        if limited:
             return {'kind': 'limit', 'detail': text[:200], 'resets_at': rate_limit.get('resetsAt'),
                     'window': rate_limit.get('rateLimitType')}
 
@@ -2032,6 +2042,10 @@ def run_stage(state, stage_key, context, fresh_prompt):
                   f"{stage_key} {result['status']}: {headline(result['summary'])[:200]}{questions}")
 
         state['pending'].setdefault(stage_key, RESUME_INTERRUPTED)
+
+        if outcome['kind'] == 'login':
+            pause(state, f"{LOGIN_ENDED}\nfix: sbx exec -it {context['name']} -- claude, /login, /exit, then pipeline "
+                         f"{state['feature']} --detach", LOGIN_ENDED)
 
         if outcome['kind'] == 'limit':
             wait_for_limit(state, stage_key, outcome)
