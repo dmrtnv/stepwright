@@ -59,7 +59,7 @@ LOGIN_END_SPREAD_SECONDS = 3 * 86400  # Claude gives a login's end as a 3-day ra
 LOGIN_WARN_DAYS = 5
 LOGIN_ESTIMATE_SECONDS = 27 * 86400  # a login whose date cannot be read: Claude caps a login at 30 days, ends in 27-30
 LOGIN_REQUEUED = 'Claude login works again: tick resumes it'
-LOGIN_PROBE_PROMPT = 'Reply with OK only.'
+PROBE_PROMPT = 'Reply with OK only.'
 CONTROL = LOGS / 'control.json'  # yours, from the CLI: parallel, drain, order (per feature: .pipeline/feature.json)
 TICK_UNIT = 'pipeline-tick.service'
 TICK_TIMER = 'pipeline-tick.timer'
@@ -1299,7 +1299,7 @@ def paused_on_login(state):
 
 def login_probe(name):
     """(works|refused|failed, cause) of one Haiku turn in the VM, read as classify reads a stage's stream."""
-    result = backend.exec(name, [CLAUDE, '-p', LOGIN_PROBE_PROMPT, '--model', USAGE_PROBE_MODEL, '--max-turns', '1',
+    result = backend.exec(name, [CLAUDE, '-p', PROBE_PROMPT, '--model', USAGE_PROBE_MODEL, '--max-turns', '1',
                                  '--no-session-persistence', '--output-format', 'stream-json', '--verbose'],
                           timeout=180)
     events = [parse_json(line) for line in result.stdout.splitlines()]
@@ -1611,7 +1611,7 @@ def usage_probe_problem():
 
 def usage_probe_argv():
     """The usage probe: one Haiku turn that loads nothing of the host (HOST_CALL_ISOLATION) and keeps no session."""
-    return [CLAUDE, '-p', 'Reply with OK only.', '--model', USAGE_PROBE_MODEL, *HOST_CALL_ISOLATION,
+    return [CLAUDE, '-p', PROBE_PROMPT, '--model', USAGE_PROBE_MODEL, *HOST_CALL_ISOLATION,
             '--no-session-persistence', '--output-format', 'stream-json', '--verbose']
 
 

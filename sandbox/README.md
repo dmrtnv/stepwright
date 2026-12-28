@@ -66,7 +66,8 @@ From the docs and issues (2026-09-29, sbx 0.46.0):
   it (seen with 0.56.0, not reproduced).
 - Claude login is a global host-side sbx secret; the VM only holds `…proxy-managed` placeholders, and the proxy swaps
   any Anthropic key for yours. A refused login clears that VM's `~/.claude/.credentials.json` ⇒ `pipeline login`
-  copies a placeholder-only file back from the VM it signed in through. Kit writes `settings.json` with `bypassPermissions` ⇒ the runner replaces it.
+  copies a placeholder-only file back from the VM it signed in through. Kit writes `settings.json` with
+  `bypassPermissions` ⇒ the runner replaces it.
 - Docker Hub layers come from `production.cloudfront.docker.com`; the auto-start banner goes to stderr.
 
 Verified by probes (2026-09-30, sbx 0.46.0; the runner relies on each):
