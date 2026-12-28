@@ -142,4 +142,5 @@ shows its first day.
 - `end date unknown (read at a stage start in the VM the login ran in)`: no stage start has read a date yet. The
   date shows after the next stage start. Doctor shows these last two as SKIP, not counted.
 - The date is kept in `~/.local/state/pipeline/claude-login.json` and only moves forward: a VM where an older login
-  ran never moves it back.
+  ran never moves it back. If it shows a date you know is wrong, delete that file: the next stage start in the VM the
+  login ran in reads the date again.
