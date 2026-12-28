@@ -13,14 +13,15 @@ don't go on until it passes. When a block starts with lines like `REPO=<owner>/<
   With less RAM, `pipeline init` gives each stage VM 4 GiB instead of 8, and under 16 GiB it warns. By default sbx-host
   starts no VM while less than 10 GiB of RAM is free (`floorGib` in `~/.config/sbx-host/config.json`), so a 16 GiB box
   needs most of its RAM free when a stage starts.
-- **Claude Code** (`claude`) signed in with your own Claude subscription. Max is recommended: stages are long.
+- **Claude Code** (`claude`) 2.1.354 or later (the first release with these models), signed in with your own Claude
+  subscription. Max is recommended: stages are long.
 - **A Docker account** (free) for Docker Sandboxes.
 - **A GitHub account** and a repo you want the pipeline to work on.
 - **The GitHub CLI** (`gh`), signed in with `gh auth login` as an admin of that repo. Step 6 uses it.
 - Packages: `sudo apt install git jq python3 curl gh openssh-client`, plus **Node** (any LTS; the VMs get the same
   version) and **Docker Engine** that your user can run (`docker run hello-world` works without sudo).
 
-**Check:** `python3 --version` (≥ 3.12), `node --version`, `claude --version`, `gh auth status`,
+**Check:** `python3 --version` (≥ 3.12), `node --version`, `claude --version` (≥ 2.1.354), `gh auth status`,
 `docker run --rm hello-world`, `ls /dev/kvm`.
 
 ## 1. Install Docker Sandboxes
@@ -91,7 +92,7 @@ machine](README.md#what-leaves-your-machine) lists everything that goes to Anthr
 **Check:** `pipeline help` lists the commands. If you get "command not found", add `~/.local/bin` to your `PATH`.
 Then run `pipeline doctor`: the `tool`, `kvm group`, `docker`, `usage probe`, `runner` and `kit` lines PASS. The
 lines for later steps FAIL until you do those steps; each FAIL has a `fix:` line under it. For the `usage probe`
-line, doctor makes one small Haiku call (about $0.01) with your `claude` sign-in.
+line, doctor makes one small Haiku call (under $0.01) with your `claude` sign-in.
 
 ## 3. Start the sandbox daemon
 

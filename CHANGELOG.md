@@ -6,6 +6,18 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+**Rerun the gate:** yes (the stage, fallback and subagent models changed).
+
+### Changed
+
+- The models move up one release. Every stage and the deferred sweep run on Opus 5.6 (`claude-opus-5-6`), was
+  Opus 5.5. The fallback on overload and the subagents run on Sonnet 5.6 (`claude-sonnet-5-6`), was Sonnet 5.5.
+  The usage probe, doctor's `usage probe` line and the VM's Haiku run on Haiku 5.5 (`claude-haiku-5-5`), was
+  Haiku 4.5. Efforts and the hour and dollar caps are unchanged.
+  - This release needs Claude Code 2.1.354 or later on the host and in the VM template. With a pinned template,
+    raise `template.claude` in `config.json` to 2.1.354 or later, then run `pipeline template build`, before
+    the gate.
+
 ## v0.22 - 2026-12-22
 
 **Rerun the gate:** no (only host calls changed: the usage probe and doctor).

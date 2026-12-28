@@ -306,7 +306,7 @@ For `images.tar`, load it in setup before the first pull:
 - Set up an install: `pipeline init` (links, config skeletons and user units with caps sized from `/proc`; never
   overwrites a file or link, never starts a unit; `pipeline update` runs it).
 - Check the install: `pipeline doctor` (a PASS/FAIL line per check, a fix under each FAIL; exits 1 on any FAIL).
-  Its `usage probe` line makes the usage gate's Haiku call (about $0.01; its one network call; a SKIP while the
+  Its `usage probe` line makes the usage gate's Haiku call (under $0.01; its one network call; a SKIP while the
   kill switch is on).
 - Update the runner: `pipeline update [<tag>]` (fetches the tags, refuses while a stage runs or starts, verifies the
   tag against the installed checkout's `.github/allowed_signers`, checks out the newest release tag or `<tag>` and
@@ -395,10 +395,10 @@ For `images.tar`, load it in setup before the first pull:
     `unreachable` in `adapter.py`). What still fails, or a git command that reaches GitHub and is killed by its
     timeout, counts as GitHub not answering. A 4xx, a missing repo or a hook's refusal is not retried.
   - A failed `sbx policy rm` or a reachable canary pauses at once (the agent phase would not be sealed).
-- **Stages**: `claude -p` inside the VM, Opus 5.5 pinned (plan and review `high`, implement and respond `medium`),
-  subagents Sonnet 5.5, fallback Sonnet on overload, `--max-budget-usd` and hours per stage, auto mode, no
+- **Stages**: `claude -p` inside the VM, Opus 5.6 pinned (plan and review `high`, implement and respond `medium`),
+  subagents Sonnet 5.6, fallback Sonnet on overload, `--max-budget-usd` and hours per stage, auto mode, no
   permission prompts, the result schema.
-  - The init event must show `claude-opus-5-5` and `auto`, else the stage stops.
+  - The init event must show `claude-opus-5-6` and `auto`, else the stage stops.
   - Before each stage the feature folder is copied in (mtimes kept); after it (also on timeout, limit, crash or
     stop) the VM is stopped, the branch fetched to `refs/pipeline/<feature>/<NN>` in the clean clone (fsck, 200 MB
     cap) and only the stage's own files copied out (`plan.md`; `review-K.md`; `pr.md` + `plan.md`) as regular

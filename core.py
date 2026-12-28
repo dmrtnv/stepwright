@@ -89,13 +89,13 @@ PERSONAL_TEXT = re.compile(r'/home/[\w.-]+|\b[\w.+-]+@(?!users\.noreply\.github\
                            r'|\bMEMORY\.md\b|~/\.claude\b')
 
 STAGES = {
-    'plan': {'model': 'claude-opus-5-5', 'effort': 'high', 'hours': 3, 'budget': 40},
-    'implement': {'model': 'claude-opus-5-5', 'effort': 'medium', 'hours': 5, 'budget': 60},
-    'review': {'model': 'claude-opus-5-5', 'effort': 'high', 'hours': 3, 'budget': 20},
-    'respond': {'model': 'claude-opus-5-5', 'effort': 'medium', 'hours': 4, 'budget': 30},
+    'plan': {'model': 'claude-opus-5-6', 'effort': 'high', 'hours': 3, 'budget': 40},
+    'implement': {'model': 'claude-opus-5-6', 'effort': 'medium', 'hours': 5, 'budget': 60},
+    'review': {'model': 'claude-opus-5-6', 'effort': 'high', 'hours': 3, 'budget': 20},
+    'respond': {'model': 'claude-opus-5-6', 'effort': 'medium', 'hours': 4, 'budget': 30},
 }
-FALLBACK_MODEL = 'claude-sonnet-5-5'
-USAGE_PROBE_MODEL = 'claude-haiku-4-5-20251001'
+FALLBACK_MODEL = 'claude-sonnet-5-6'
+USAGE_PROBE_MODEL = 'claude-haiku-5-5'
 USAGE_PROBE_FAILED = 'usage probe failed: '
 USAGE_PROBE_CAUSE_CHARACTERS = 160
 # What keeps a host-side `claude -p` call (the usage probe, the sweep's judge) apart from the host's own setup: no
