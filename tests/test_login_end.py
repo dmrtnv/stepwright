@@ -3,6 +3,7 @@ and doctor, and warned about once by tick when 5 days or fewer remain.
 
 Run: python3 -m unittest discover tests
 """
+import errno
 import json
 import subprocess
 import sys
@@ -10,15 +11,23 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_core import FEATURE, SANDBOX, RunnerCase, write  # noqa: E402
+from test_core import FEATURE, REPO, SANDBOX, RunnerCase, write  # noqa: E402
 
 import core  # noqa: E402
 
 DAY = 86400
 EMAIL = 'someone.private@example.com'
+
+
+def local_noon(year, month, day, hour=12):
+    return time.mktime((year, month, day, hour, 0, 0, 0, 0, -1))
+
+
+NOW = local_noon(2026, 12, 28)
 
 
 def iso(epoch):
@@ -109,6 +118,128 @@ class ForwardOnlyTest(LoginCase):
         writer.join(10)
         self.assertFalse(writer.is_alive())
         self.assertTrue(self.login_path().exists())
+
+
+class LoginTextTest(unittest.TestCase):
+    def text(self, earliest, estimate=False):
+        ends = earliest + (0 if estimate else 3 * DAY)
+
+        return core.login_end_text({'ends': ends, 'at': NOW, 'estimate': estimate}, NOW)
+
+    def test_each_form_counts_calendar_days_to_the_earliest_date(self):
+        self.assertEqual(self.text(local_noon(2027, 1, 23)), 'ends 2027-01-23 (26 days)')
+        self.assertEqual(self.text(local_noon(2027, 1, 23), estimate=True), 'ends about 2027-01-23 (26 days)')
+        self.assertEqual(self.text(local_noon(2026, 12, 28, 23)), 'ends 2026-12-28 (today)')
+        self.assertEqual(self.text(local_noon(2026, 12, 29, 1)), 'ends 2026-12-29 (1 day)')
+        self.assertEqual(self.text(local_noon(2026, 12, 27, 23)), '2026-12-27 has passed (renewed since, or ended)')
+        self.assertEqual(core.login_end_text(None, NOW),
+                         'end date unknown (read at a stage start in the VM the login ran in)')
+
+    def test_the_count_is_by_day_not_by_hour(self):
+        record = {'ends': local_noon(2027, 1, 2, 1) + 3 * DAY, 'estimate': False}
+        self.assertEqual(core.login_days_left(record, local_noon(2026, 12, 28, 23)), 5)
+        record = {'ends': local_noon(2027, 1, 3, 1) + 3 * DAY, 'estimate': False}
+        self.assertEqual(core.login_days_left(record, local_noon(2026, 12, 28, 23)), 6)
+
+
+class StatusLineTest(LoginCase):
+    def status_lines(self):
+        self.assertEqual(self.main('status', '-v'), 0, self.errors)
+        lines = self.output.splitlines()
+        usage = next(index for index, line in enumerate(lines) if line.startswith('claude usage:'))
+
+        return lines[usage + 1]
+
+    def test_status_shows_the_line_right_after_the_usage_line(self):
+        self.assertEqual(self.status_lines(),
+                         'claude login: end date unknown (read at a stage start in the VM the login ran in)')
+        ends = time.time() + 29 * DAY
+        self.store(ends=ends, at=time.time(), estimate=False)
+        day = time.strftime('%Y-%m-%d', time.localtime(ends - 3 * DAY))
+        self.assertEqual(self.status_lines(), f'claude login: ends {day} (26 days)')
+        self.store(ends=ends, at=time.time(), estimate=True)
+        day = time.strftime('%Y-%m-%d', time.localtime(ends))
+        self.assertEqual(self.status_lines(), f'claude login: ends about {day} (29 days)')
+
+
+class WarningTest(LoginCase):
+    def setUp(self):
+        super().setUp()
+        self.pings = []
+        patch = mock.patch.object(core, 'ping', lambda title, message, click=None, priority='default':
+                                  self.pings.append((title, message, priority)))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def login_pings(self):
+        return [sent for sent in self.pings if sent[0] == 'claude login']
+
+    def ends_in(self, days_left):
+        """A stored end date whose earliest day is `days_left` days away."""
+        return int(time.time()) + (days_left + 3) * DAY
+
+    def message(self, ends, days):
+        day = time.strftime('%Y-%m-%d', time.localtime(ends - 3 * DAY))
+
+        return (f'Claude login ends {day} ({days} days): sign in again before then (docs/troubleshooting.md, '
+                '"claude login").')
+
+    def test_tick_pings_once_for_a_date_3_days_ahead(self):
+        ends = self.ends_in(3)
+        self.store(ends=ends, at=time.time(), estimate=False)
+
+        for _ in range(3):
+            self.assertEqual(self.main('tick'), 0, self.errors)
+
+        self.assertEqual(self.login_pings(), [('claude login', self.message(ends, 3), 'high')])
+        self.assertEqual(self.stored()['warned_ends'], ends)
+
+    def test_5_days_is_inside_the_warning_and_6_is_outside(self):
+        self.store(ends=self.ends_in(6), at=time.time(), estimate=False)
+        core.warn_login_end()
+        self.assertEqual(self.login_pings(), [])
+        self.store(ends=self.ends_in(5), at=time.time(), estimate=False)
+        core.warn_login_end()
+        self.assertEqual(len(self.login_pings()), 1)
+
+    def test_a_later_date_arms_the_warning_once_more(self):
+        ends = self.ends_in(3)
+        self.store(ends=ends, at=time.time(), estimate=False)
+        self.main('tick')
+        core.record_login_end(ends + DAY)
+        self.main('tick')
+        self.main('tick')
+        self.assertEqual(self.login_pings(), [('claude login', self.message(ends, 3), 'high'),
+                                              ('claude login', self.message(ends + DAY, 4), 'high')])
+
+    def test_no_ping_far_ahead_or_for_a_passed_date(self):
+        self.store(ends=self.ends_in(9), at=time.time(), estimate=False)
+        self.main('tick')
+        self.store(ends=int(time.time()) - DAY, at=time.time() - 30 * DAY, estimate=False)
+        self.main('tick')
+        self.assertEqual(self.login_pings(), [])
+        self.assertNotIn('warned_ends', self.stored())
+
+    def test_the_kill_switch_still_sends_the_warning_and_starts_nothing(self):
+        self.store(ends=self.ends_in(3), at=time.time(), estimate=False)
+        write(self.fixture.base / 'logs/STOP', '')
+        self.assertEqual(self.main('tick'), 0, self.errors)
+        self.assertEqual(len(self.login_pings()), 1)
+        self.assertIn('tick: kill switch on, nothing started', self.output)
+        self.assertEqual(self.spawned, [])
+
+    def test_a_mark_that_cannot_be_written_sends_no_ping_and_tick_goes_on(self):
+        self.store(ends=self.ends_in(3), at=time.time(), estimate=False)
+
+        def full(path, value):
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        with mock.patch.object(core, 'write_json_file', full):
+            self.assertEqual(self.main('tick'), 0, self.errors)
+
+        self.assertIn('tick: claude login warning not recorded: [Errno 28] No space left on device', self.output)
+        self.assertEqual(self.login_pings(), [])
+        self.assertEqual(self.spawned, [(REPO, FEATURE)])
 
 
 if __name__ == '__main__':

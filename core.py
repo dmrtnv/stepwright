@@ -11,6 +11,7 @@ import base64
 import calendar
 import collections
 import contextlib
+import datetime
 import difflib
 import fcntl
 import grp
@@ -54,6 +55,8 @@ LOGS = adapter.LOGS
 STOP_FLAG = LOGS / 'STOP'
 USAGE = LOGS / 'usage.json'
 CLAUDE_LOGIN = LOGS / 'claude-login.json'  # the login's latest end date a VM read: {ends, at, estimate, warned_ends}
+LOGIN_END_SPREAD_SECONDS = 3 * 86400  # Claude gives a login's end as a 3-day range; the read date is its last day
+LOGIN_WARN_DAYS = 5
 CONTROL = LOGS / 'control.json'  # yours, from the CLI: parallel, drain, order (per feature: .pipeline/feature.json)
 TICK_UNIT = 'pipeline-tick.service'
 TICK_TIMER = 'pipeline-tick.timer'
@@ -1223,6 +1226,53 @@ def record_login_end(ends):
 
         if ends > stored.get('ends', 0):
             write_json_file(CLAUDE_LOGIN, {**stored, 'ends': ends, 'at': int(time.time()), 'estimate': False})
+
+
+def login_earliest(record):
+    """The first day the login may end: an estimate is already that day."""
+    return record['ends'] - (0 if record.get('estimate') else LOGIN_END_SPREAD_SECONDS)
+
+
+def login_days_left(record, now):
+    """Calendar days on this box's clock from `now` to the login's earliest end, so it never jumps at an odd hour."""
+    return (datetime.date.fromtimestamp(login_earliest(record)) - datetime.date.fromtimestamp(now)).days
+
+
+def login_end_text(record, now):
+    """The `claude login` detail status -v, doctor and the warning share. A passed date may be a renewal no stage has
+    read yet, so it never says "ended" alone."""
+    if record is None:
+        return 'end date unknown (read at a stage start in the VM the login ran in)'
+
+    day, days = time.strftime('%Y-%m-%d', time.localtime(login_earliest(record))), login_days_left(record, now)
+
+    if days < 0:
+        return f'{day} has passed (renewed since, or ended)'
+
+    return f"ends {'about ' if record.get('estimate') else ''}{day} ({'today' if days == 0 else plural(days, 'day')})"
+
+
+def warn_login_end():
+    """One high ping per stored end date while 0 to LOGIN_WARN_DAYS days remain; a later date arms it again. The mark
+    is written before the ping, so a lost ping is not resent and a failed write sends none. A passed date sends
+    none: it is stale, or an outage the login pause already pings. Never raises."""
+    now = time.time()
+
+    try:
+        with login_file_lock():
+            record = login_end()
+
+            if record is None or record.get('warned_ends') == record['ends'] or \
+                    not 0 <= login_days_left(record, now) <= LOGIN_WARN_DAYS:
+                return
+
+            write_json_file(CLAUDE_LOGIN, {**record, 'warned_ends': record['ends']})
+    except OSError as error:
+        print(f'tick: claude login warning not recorded: {error}', flush=True)
+        return
+
+    ping('claude login', f'Claude login {login_end_text(record, now)}: sign in again before then '
+                         '(docs/troubleshooting.md, "claude login").', priority='high')
 
 
 def read_login_end(context):
@@ -4079,6 +4129,8 @@ def command_status_verbose(show_all=False, probes=None):
     if stored and (not usage or time.time() - usage['at'] > USAGE_STALE_SECONDS):
         print(f"usage probe: {int((time.time() - stored['at']) / 60)} min ago: {stored['text']}")
 
+    print(f'claude login: {login_end_text(login_end(), time.time())}')
+
     parallel = live_parallel(limits, control)
     print(f"stages: {slots_held()} running of {parallel} (parallel {parallel}, ceiling {limits['slots']}: config "
           f"admission.slots) · kill switch {'ON (pipeline stop --clear)' if stop_flag() else 'off'} · "
@@ -5108,7 +5160,10 @@ def command_tick():
     """Starts runs; a timer calls this every 5 minutes (and a run that frees a slot, at once), so features resume after
     answers, merges, CI and usage resets. A PR poll always starts (it takes no slot until its step needs a stage
     again); stage work starts only into free slots, in `pipeline order` then oldest-queued order, and none while the
-    host would refuse it anyway. Held and drained features wait."""
+    host would refuse it anyway. Held and drained features wait. The login warning is sent even with the kill switch
+    on: it is neither a run nor a Claude call."""
+    warn_login_end()
+
     if stop_flag():
         print('tick: kill switch on, nothing started', flush=True)
         return 0
@@ -7686,6 +7741,15 @@ def doctor_reserve(loaded):
              fix)]
 
 
+def doctor_claude_login(loaded):
+    """The login's end date as the last stage start stored it: no sbx call. A date still ahead is a PASS, even within
+    the warning's days (the login works); unknown or passed is a SKIP."""
+    record, now = login_end(), time.time()
+
+    return [('claude login', True if record and login_days_left(record, now) >= 0 else None,
+             login_end_text(record, now), None)]
+
+
 def service_check(unit):
     """Installed and not masked: a timer starts it, and it has no [Install] section, so `static` is normal."""
     state, detail = unit_state(unit)
@@ -7734,8 +7798,8 @@ def doctor_upkeep_timer(loaded):
 
 
 DOCTOR_CHECKS = (doctor_tools, doctor_kvm, doctor_docker, doctor_usage_probe, doctor_runner, doctor_kit,
-                 doctor_sbx_unit, doctor_linger, doctor_app_key, doctor_config, doctor_reserve, doctor_tick_service,
-                 doctor_tick_timer, doctor_upkeep_service, doctor_upkeep_timer)
+                 doctor_sbx_unit, doctor_linger, doctor_app_key, doctor_config, doctor_reserve, doctor_claude_login,
+                 doctor_tick_service, doctor_tick_timer, doctor_upkeep_service, doctor_upkeep_timer)
 
 
 def command_doctor():
