@@ -6,6 +6,8 @@ What changed for you in each release, newest first. Each release says whether to
 
 ## Unreleased
 
+## v0.23 - 2026-12-29
+
 **Rerun the gate:** yes (the stage, fallback and subagent models changed).
 
 ### Changed
