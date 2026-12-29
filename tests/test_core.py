@@ -74,7 +74,10 @@ def git(*arguments):
 
 def add_remote(name, info):
     """The remote as sbx 0.54 writes it: no real URL, only the remote's own uploadpack command reaches the clone."""
-    remote, source = f'sandbox-{name}', info['source']
+    remote, source = f'sandbox-{name}', info.get('source')
+
+    if not source:
+        return
     serve = ' '.join(shlex.quote(part) for part in ('env', f'FAKE_SBX_ROOT={root}', os.path.abspath(sys.argv[0]),
                                                      'upload-pack', name))
     subprocess.run(['git', '-C', source, 'remote', 'remove', remote], capture_output=True)
@@ -115,7 +118,9 @@ def kill(name):
 def stop(meta, name):
     info = meta[name]
     kill(name)
-    subprocess.run(['git', '-C', info['source'], 'remote', 'remove', f'sandbox-{name}'], capture_output=True)
+
+    if info.get('source'):
+        subprocess.run(['git', '-C', info['source'], 'remote', 'remove', f'sandbox-{name}'], capture_output=True)
     info['status'] = 'stopped'
 
 
@@ -136,7 +141,7 @@ command = args[0]
 if command == 'create':
     name = args[args.index('--name') + 1]
 
-    source = args[-1]
+    source = None if args[-1] == 'claude' else args[-1]  # no source: a mountless VM with an empty workspace
     image = args[args.index('-t') + 1] if '-t' in args else None
 
     if os.environ.get('FAKE_SBX_CREATE_FAIL'):
@@ -148,13 +153,17 @@ if command == 'create':
 
     home, workspace = root / name / 'home', root / name / 'workspace'
     home.mkdir(parents=True)
-    git('clone', '--quiet', source, str(workspace))
 
-    for key, value in (('user.email', 'agent@t'), ('user.name', 'agent'), ('commit.gpgsign', 'false')):
-        git('-C', str(workspace), 'config', key, value)
+    if source:
+        git('clone', '--quiet', source, str(workspace))
 
-    # A real --clone copies the source's config, so origin is the source's GitHub URL, unreachable from the VM.
-    git('-C', str(workspace), 'remote', 'set-url', 'origin', GITHUB_URL)
+        for key, value in (('user.email', 'agent@t'), ('user.name', 'agent'), ('commit.gpgsign', 'false')):
+            git('-C', str(workspace), 'config', key, value)
+
+        # A real --clone copies the source's config, so origin is the source's GitHub URL, unreachable from the VM.
+        git('-C', str(workspace), 'remote', 'set-url', 'origin', GITHUB_URL)
+    else:
+        workspace.mkdir(parents=True)
 
     with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -163,7 +172,10 @@ if command == 'create':
         memory_mib = int(size[:-1]) * (1024 if size.endswith('g') else 1)
         meta[name] = {'status': 'running', 'source': source, 'rules': [], 'clone': '--clone' in args, 'image': image,
                       'memory_mib': memory_mib}
-        add_remote(name, meta[name])
+
+        if source:
+            add_remote(name, meta[name])
+
         save(meta)
 
     print(f'Created sandbox {name}')
@@ -172,7 +184,7 @@ elif command == 'ls':
     print(json.dumps([{'name': name, 'status': info['status'], 'workspaces': [info.get('source')],
                        'memory_mib': info.get('memory_mib', 8192)} for name, info in meta.items()]))
 elif command == 'exec':
-    rest, env, workdir, interactive = args[1:], {}, None, False
+    rest, env, workdir, interactive, terminal = args[1:], {}, None, False, False
 
     while rest[0].startswith('-'):
         flag = rest.pop(0)
@@ -184,6 +196,8 @@ elif command == 'exec':
             workdir = rest.pop(0)
         elif flag == '-i':
             interactive = True
+        elif flag in ('-it', '-ti', '-t'):
+            interactive = terminal = True
 
     name = rest.pop(0)
     assert rest.pop(0) == '--'
@@ -199,7 +213,8 @@ elif command == 'exec':
             meta[name]['status'] = 'running'
             add_remote(name, meta[name])
             # Every start rewrites origin to the source's URL, as a real one does.
-            git('-C', str(root / name / 'workspace'), 'remote', 'set-url', 'origin', GITHUB_URL)
+            if meta[name].get('source'):
+                git('-C', str(root / name / 'workspace'), 'remote', 'set-url', 'origin', GITHUB_URL)
             save(meta)
             print(f'Sandbox {name} started successfully', file=sys.stderr)
 
@@ -241,7 +256,8 @@ elif command == 'exec':
 
         sys.exit(0 if hit else 1)
 
-    child_env = dict(os.environ, HOME=str(root / name / 'home'), FAKE_SBX_NAME=name, **env)
+    child_env = dict(os.environ, HOME=str(root / name / 'home'), FAKE_SBX_NAME=name, **env,
+                     **({'FAKE_SBX_TERMINAL': '1'} if terminal else {}))
     process = subprocess.Popen(rest, cwd=workdir or str(root / name / 'workspace'), env=child_env,
                                stdin=None if interactive else subprocess.DEVNULL, start_new_session=True)
     sys.exit(process.wait())
@@ -394,6 +410,41 @@ if arguments[:2] == ['auth', 'status']:
 
 def value(flag):
     return arguments[arguments.index(flag) + 1] if flag in arguments else None
+
+
+beside = pathlib.Path(os.environ['FAKE_CLAUDE_SCRIPT']).parent
+
+if not arguments:
+    # The interactive session (`sbx exec -it <vm> -- claude`): it records where it ran and whether it had the terminal.
+    with (beside / 'claude-sessions.jsonl').open('a') as handle:
+        handle.write(json.dumps({'vm': os.environ.get('FAKE_SBX_NAME'),
+                                 'terminal': os.environ.get('FAKE_SBX_TERMINAL') == '1'}) + '\n')
+    sys.exit(0)
+
+if value('-p') == 'Reply with OK only.' and os.environ.get('FAKE_SBX_NAME'):
+    # The login probe in a VM: claude-probe.json scripts its answers in turn (ok, login, error); ok once they run out.
+    script, seen = beside / 'claude-probe.json', beside / 'claude-probes.jsonl'
+    answers = json.loads(script.read_text()) if script.exists() else []
+    index = len(seen.read_text().splitlines()) if seen.exists() else 0
+    answer = answers[index] if index < len(answers) else 'ok'
+
+    with seen.open('a') as handle:
+        handle.write(json.dumps({'vm': os.environ['FAKE_SBX_NAME'], 'argv': arguments, 'answer': answer}) + '\n')
+
+    if answer == 'login':
+        print(json.dumps({'type': 'assistant', 'error': 'authentication_failed', 'message': {'content': [
+            {'type': 'text', 'text': 'Failed to authenticate.'}]}}), flush=True)
+        print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True,
+                          'result': 'Failed to authenticate.'}), flush=True)
+        sys.exit(1)
+
+    if answer == 'error':
+        print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True,
+                          'result': 'API Error: 529 Overloaded'}), flush=True)
+        sys.exit(1)
+
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'OK'}), flush=True)
+    sys.exit(0)
 
 
 name, session = value('--name'), value('--session-id') or value('--resume')
@@ -2004,7 +2055,7 @@ class RunnerTest(RunnerCase):
         self.happy_path(**{'thing-01-plan': [{'login': 'Failed to authenticate.'}, PLAN]})
         self.main(FEATURE)
         state = self.state()
-        fix = f'fix: sbx exec -it {SANDBOX} -- claude, /login, /exit, then pipeline {FEATURE} --detach'
+        fix = 'fix: pipeline login'
         self.assertEqual((state['stage'], state['status']), ('plan', 'paused'))
         self.assertEqual(state['reason'], f'Claude login ended\n{fix}')
         self.assertEqual(len(self.claude_calls('thing-01-plan')), 1)

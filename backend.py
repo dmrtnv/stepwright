@@ -38,6 +38,7 @@ STAGE_SKILLS = ('plan-harden', 'plan-implement', 'review-branch', 'review-respon
 CONTRACT = STAGE_SKILLS + HOST_ONLY  # always the kit's; every other kit entry is a convention a user can replace
 KIT_SCRIPTS = ('heavy', 'kill-own.sh', 'drizzle-generate.py', 'transcripts.py')
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
+PLACEHOLDER = re.compile(r'proxy-?managed', re.I)  # sbx puts placeholders in the VM; its proxy injects the real token
 MAX_COPY_OUT_BYTES = 2_000_000
 MAX_FETCH_BYTES = 200_000_000
 BUILD_TEMPLATE = PIPELINE_DIR / 'sandbox' / 'build-template.sh'
@@ -72,6 +73,11 @@ def workspace(name, source):
 
 def kit_dir(name):
     return f'{home(name)}/.claude'
+
+
+def credentials_path(name):
+    """Claude Code's login file in a VM: sbx's placeholder tokens, never the real ones."""
+    return f'{home(name)}/.claude/.credentials.json'
 
 
 def cache_dir(name):
@@ -135,8 +141,8 @@ def sbx(*arguments, timeout=120, check=False, stdin=None):
     return run(['sbx', *arguments], timeout=timeout, check=check, stdin=stdin)
 
 
-def exec_argv(name, command, env=None, workdir=None, interactive=False):
-    argv = ['sbx', 'exec'] + (['-i'] if interactive else [])
+def exec_argv(name, command, env=None, workdir=None, interactive=False, terminal=False):
+    argv = ['sbx', 'exec'] + (['-it'] if terminal else ['-i'] if interactive else [])
 
     for key, value in (env or {}).items():
         argv += ['-e', f'{key}={value}']
@@ -149,6 +155,12 @@ def exec_argv(name, command, env=None, workdir=None, interactive=False):
 
 def exec(name, command, env=None, workdir=None, timeout=120, stdin=None):
     return run(exec_argv(name, command, env, workdir, interactive=stdin is not None), timeout=timeout, stdin=stdin)
+
+
+def exec_terminal(name, command):
+    """Runs a command in the VM on this terminal (`sbx exec -it`), with no timeout, and returns its exit code."""
+    return subprocess.run([str(argument) for argument in exec_argv(name, command, terminal=True)],
+                          env=sbx_env()).returncode
 
 
 def sh(name, script, env=None, workdir=None, timeout=120):

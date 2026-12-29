@@ -222,6 +222,10 @@ For `images.tar`, load it in setup before the first pull:
   - `--all` adds merged features that are not archived;
   - `-v` the full per-step view (the reservations by owner, stages + CI, and each VM; `host free N GiB (floor F)`;
     every sandbox, PR/CI, fix, hold, autonomy, next command).
+- The Claude login: `pipeline login [<vm>]` in a terminal, when stages pause as "Claude login ended". It probes the
+  login in one VM (the named one, else a paused step's, else any `pl-*` VM, else a throwaway `pl-login-<epoch>` it
+  removes). A refused login opens `claude` there for `/login`. It stores the end date, copies the placeholder
+  credentials file into the other paused steps' VMs, and requeues those steps. A working login opens no session.
 - One feature in full: `pipeline show <name>` (autonomy and hold, every step, the full reason, the next command,
   files, PR/CI, logs, last 5 history entries).
 - Sweep deferred items: `pipeline deferred [<name>] [--json [--evidence]] [--repo <o>/<r>]`:
@@ -420,8 +424,8 @@ For `images.tar`, load it in setup before the first pull:
   tick resumes the same session after the reset.
 - **Login**: a stage whose Claude login was refused (the CLI's `authentication_failed` error, or a login wording in
   an errored result that is not a usage limit) is not retried. The step pauses as "Claude login ended" with one
-  ping, and its reason has a `fix:` line: log in inside the step's VM, then `pipeline <feature> --detach` resumes
-  the same session.
+  ping, and its reason has the line `fix: pipeline login`. That command signs in again, repairs each VM the refusal
+  cleared, and marks each such step `ready`, so tick resumes the same session.
   - Each stage start also reads the login's end date (`claude auth status`, only `loginExpiresAt`) in the step's
     VM and stores it when it is later than the stored one. `pipeline status -v` and doctor show it, and tick pings
     once, high, when 5 days or fewer remain ([Claude login](troubleshooting.md#claude-login)).

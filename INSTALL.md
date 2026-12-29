@@ -301,6 +301,9 @@ pipeline template build
 Run `gate.py` from a terminal: the first time, it asks you to `/login` to Claude once inside a sandbox. It makes a few
 tiny Claude calls on your subscription.
 
+That login lasts about four weeks: Claude ends it at most 30 days after you sign in. When stages pause as "Claude
+login ended", run `pipeline login` in a terminal. It signs you in again inside a sandbox and resumes those stages.
+
 **Check:** `gate.py` ends with `N checks, 0 FAIL`. It prints that line only after every check has run.
 
 ## 8. Turn on the timers
